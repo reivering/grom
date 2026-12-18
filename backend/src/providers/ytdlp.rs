@@ -158,6 +158,8 @@ impl YtDlpProvider {
                     .or_else(|| tracks.first().and_then(|t| t.cover_url.clone())),
                 external_url: Some(raw_url.trim().to_string()),
                 tracks,
+                albums: vec![],
+                related_artists: vec![],
             })
         } else {
             let vid = json
@@ -209,6 +211,8 @@ impl YtDlpProvider {
                 cover_url,
                 external_url: Some(raw_url.trim().to_string()),
                 tracks: vec![track],
+                albums: vec![],
+                related_artists: vec![],
             })
         }
     }

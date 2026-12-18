@@ -303,18 +303,36 @@ pub async fn autoplay(
         pool.extend(radio);
     }
 
-    // Deduplicate and ensure variety (max 2 tracks per artist in a single autoplay batch)
+    let known_titles = state
+        .db
+        .compute_taste_profile(&uid)
+        .map(|p| p.known_titles)
+        .unwrap_or_default();
+
+    // Deduplicate, shuffle for freshness, and prefer tracks NOT already in the user's imported playlists / liked songs
     let mut per_artist: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     let mut selected: Vec<Track> = Vec::new();
 
-    // Prefer tracks from *other* similar artists first so Autoplay feels like discovery, not just the same artist
+    // Deterministic-free lightweight shuffle using current nanosecond clock
+    let mut rng_state: u64 = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0x9e3779b97f4a7c15);
+    for i in (1..pool.len()).rev() {
+        rng_state ^= rng_state << 13;
+        rng_state ^= rng_state >> 7;
+        rng_state ^= rng_state << 17;
+        let j = (rng_state as usize) % (i + 1);
+        pool.swap(i, j);
+    }
+
+    // Prioritize: (0) fresh tracks by similar artists, (1) fresh tracks by same artist, (2) already-known tracks
     let seed_low = primary_artist.to_lowercase();
     pool.sort_by_key(|t| {
-        if t.artist.to_lowercase().contains(&seed_low) {
-            1
-        } else {
-            0
-        }
+        let sig = format!("{}::{}", t.artist.to_lowercase(), t.title.to_lowercase());
+        let is_known = known_titles.contains(&sig);
+        let is_same_artist = t.artist.to_lowercase().contains(&seed_low);
+        (is_known, is_same_artist)
     });
 
     for track in pool {

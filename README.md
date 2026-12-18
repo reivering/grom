@@ -2,7 +2,11 @@
 
 # Grom
 
-Fast, sleek, self-hosted live music streaming app — Rust (`axum`) backend + TypeScript (`React + Vite + Tailwind`) frontend.
+Fast, sleek, OLED monochrome self-hosted music streaming app — Rust (`axum`) backend + TypeScript (`React + Vite + Tailwind`) frontend, with a native **Rust desktop app** (`tao` + `wry`) and an **Android APK**.
+
+## Self-hosted server & Jellyfin-style login
+
+The desktop app and Android APK ask for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
 
 ## Run in development
 
@@ -18,10 +22,19 @@ cd /data/grom/web
 bun run dev
 ```
 
-## Production single-server mode
+## Native Rust desktop app
 
-Build the frontend, then serve it directly from the Rust binary:
+Embeds `web/dist` into a single standalone binary:
 ```bash
 cd /data/grom/web && bun run build
-cd /data/grom/backend && GROM_STATIC_DIR=../web/dist cargo run --release
+cd /data/grom/desktop && cargo build --release
+./target/release/grom-desktop
+```
+
+## Android APK
+
+Builds and signs `/data/grom/android/grom.apk` using the local Android SDK (`build-tools/36.0.0`, `platforms/android-36`, `jdk-21`):
+```bash
+cd /data/grom/web && bun run build
+/data/grom/android/build-apk.sh
 ```

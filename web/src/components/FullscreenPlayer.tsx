@@ -18,18 +18,21 @@ import { useLibrary } from '../context/LibraryContext';
 import { getTrackCoverUrl } from '../api';
 import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
+import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
 
 interface FullscreenPlayerProps {
   open: boolean;
   onClose: () => void;
   onOpenLyrics: () => void;
+  onArtistClick?: (artistName: string) => void;
 }
 
 export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
   open,
   onClose,
   onOpenLyrics,
+  onArtistClick,
 }) => {
   const {
     currentTrack,
@@ -145,7 +148,17 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
               </button>
             </div>
             <p className="text-[15px] text-[#8e8e8e] mt-1 truncate max-w-full">
-              {currentTrack.artist}
+              <ArtistLinks
+                artist={currentTrack.artist}
+                onArtistClick={
+                  onArtistClick
+                    ? (name) => {
+                        onClose();
+                        onArtistClick(name);
+                      }
+                    : undefined
+                }
+              />
               {currentTrack.album ? ` — ${currentTrack.album}` : ''}
             </p>
           </div>

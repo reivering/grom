@@ -39,6 +39,8 @@ export interface LinkResource {
   cover_url?: string | null;
   external_url?: string | null;
   tracks: Track[];
+  albums?: AlbumSummary[];
+  related_artists?: ArtistSummary[];
 }
 
 export interface SearchResponse {

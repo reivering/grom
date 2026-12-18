@@ -1,0 +1,135 @@
+name: Build & Release Grom
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    name: Build Linux (x86_64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Linux WebKitGTK dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libayatana-appindicator3-dev \
+            librsvg2-dev \
+            libsoup-3.0-dev \
+            libjavascriptcoregtk-4.1-dev \
+            pkg-config
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          bun install
+          bun run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust desktop app (Linux)
+        working-directory: desktop
+        run: cargo build --release
+
+      - name: Package Linux binary
+        run: |
+          mkdir -p dist-release
+          tar -czf dist-release/grom-desktop-linux-x86_64.tar.gz -C desktop/target/release grom-desktop
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grom-linux
+          path: dist-release/grom-desktop-linux-x86_64.tar.gz
+
+  build-windows:
+    name: Build Windows (x86_64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          bun install
+          bun run build
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - name: Build Rust desktop app (Windows)
+        working-directory: desktop
+        run: cargo build --release
+
+      - name: Package Windows binary
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist-release | Out-Null
+          Copy-Item desktop/target/release/grom-desktop.exe dist-release/grom-desktop-windows-x86_64.exe
+          Compress-Archive -Path dist-release/grom-desktop-windows-x86_64.exe -DestinationPath dist-release/grom-desktop-windows-x86_64.zip -Force
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grom-windows
+          path: |
+            dist-release/grom-desktop-windows-x86_64.exe
+            dist-release/grom-desktop-windows-x86_64.zip
+
+  build-android:
+    name: Build Android APK
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          bun install
+          bun run build
+
+      - name: Build signed APK
+        run: |
+          chmod +x android/build-apk.sh
+          ./android/build-apk.sh
+          mkdir -p dist-release
+          cp android/grom.apk dist-release/grom-android.apk
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grom-android
+          path: dist-release/grom-android.apk
+
+  release:
+    name: Publish GitHub Release
+    needs: [build-linux, build-windows, build-android]
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: release-assets
+          merge-multiple: true
+
+      - name: Create or update GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: release-assets/*
+          generate_release_notes: true

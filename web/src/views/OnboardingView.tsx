@@ -1,6 +1,14 @@
 import React, { useRef, useState } from 'react';
-import { ArrowRight, Check, Disc3, FileSpreadsheet, Link2, Loader2 } from 'lucide-react';
-import { api } from '../api';
+import {
+  ArrowRight,
+  Check,
+  Disc3,
+  FileSpreadsheet,
+  Link2,
+  Loader2,
+  Server,
+} from 'lucide-react';
+import { api, getRecentServers } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { parseMusicCsv } from '../lib/csv';
 
@@ -9,13 +17,36 @@ interface OnboardingViewProps {
 }
 
 export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) => {
-  const { user, hasUsers, register, login, completeOnboarding } = useAuth();
+  const {
+    user,
+    hasUsers,
+    serverUrl,
+    needsServer,
+    connectServer,
+    disconnectServer,
+    register,
+    login,
+    completeOnboarding,
+  } = useAuth();
 
-  // If user is already signed in but hasn't finished onboarding, jump straight to Step 2 (Import)
-  const [step, setStep] = useState<'auth' | 'import'>(user ? 'import' : 'auth');
+  const initialStep: 'server' | 'auth' | 'import' = needsServer
+    ? 'server'
+    : user
+      ? 'import'
+      : 'auth';
+
+  const [step, setStep] = useState<'server' | 'auth' | 'import'>(initialStep);
   const [mode, setMode] = useState<'register' | 'login'>(hasUsers ? 'login' : 'register');
 
-  // Auth form fields
+  // Step 0: Server address (Jellyfin-style)
+  const [serverInput, setServerInput] = useState(
+    serverUrl || getRecentServers()[0] || ''
+  );
+  const [serverError, setServerError] = useState<string | null>(null);
+  const [connecting, setConnecting] = useState(false);
+  const recentServers = getRecentServers();
+
+  // Step 1: Auth form fields
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -28,6 +59,21 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
   const [importStatus, setImportStatus] = useState<string[]>([]);
   const [importError, setImportError] = useState<string | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleConnectServer = async (targetUrl?: string) => {
+    const raw = (targetUrl ?? serverInput).trim();
+    if (!raw) return;
+    setServerError(null);
+    setConnecting(true);
+    try {
+      await connectServer(raw);
+      setStep('auth');
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Could not connect to server');
+    } finally {
+      setConnecting(false);
+    }
+  };
 
   const handleAuthSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -147,15 +193,118 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
 
         {/* Step indicator */}
         <div className="flex items-center gap-2 mb-6 text-[11px] uppercase tracking-widest text-[#777]">
-          <span className={step === 'auth' ? 'text-white font-semibold' : ''}>01 Account</span>
+          <span className={step === 'server' ? 'text-white font-semibold' : ''}>01 Server</span>
           <span>/</span>
-          <span className={step === 'import' ? 'text-white font-semibold' : ''}>
-            02 Import Music
-          </span>
+          <span className={step === 'auth' ? 'text-white font-semibold' : ''}>02 Account</span>
+          <span>/</span>
+          <span className={step === 'import' ? 'text-white font-semibold' : ''}>03 Import</span>
         </div>
 
-        {step === 'auth' ? (
+        {step === 'server' ? (
           <div>
+            <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
+              Connect to your server
+            </h1>
+            <p className="text-[13px] text-[#8e8e8e] mb-7">
+              Enter the address of your self-hosted Grom server (LAN, Tailscale, or domain).
+            </p>
+
+            <form
+              onSubmit={(e) => {
+                e.preventDefault();
+                void handleConnectServer();
+              }}
+              className="flex flex-col gap-4"
+            >
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5">
+                  Server Address
+                </label>
+                <div className="flex items-center gap-2.5 bg-[#0a0a0a] border border-white/15 rounded-md px-3.5 focus-within:border-white/50">
+                  <Server size={15} className="text-[#777] shrink-0" />
+                  <input
+                    type="text"
+                    required
+                    value={serverInput}
+                    onChange={(e) => setServerInput(e.target.value)}
+                    placeholder="http://192.168.0.15:3002"
+                    autoFocus
+                    autoCapitalize="none"
+                    autoCorrect="off"
+                    className="w-full bg-transparent py-2.5 text-[14px] text-white placeholder-[#555] focus:outline-none"
+                  />
+                </div>
+              </div>
+
+              {serverError && (
+                <div className="text-[12px] text-red-400 border border-red-500/30 bg-red-500/10 rounded-md px-3 py-2">
+                  {serverError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={connecting || !serverInput.trim()}
+                className="mt-1 w-full bg-white text-black font-semibold text-[14px] py-2.5 rounded-full flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 transition-opacity"
+              >
+                {connecting ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <>
+                    <span>Connect</span>
+                    <ArrowRight size={15} />
+                  </>
+                )}
+              </button>
+            </form>
+
+            {recentServers.length > 0 && (
+              <div className="mt-7 pt-5 border-t border-white/[0.1]">
+                <div className="text-[11px] uppercase tracking-wider text-[#777] mb-2.5">
+                  Recent servers
+                </div>
+                <div className="flex flex-col gap-1.5">
+                  {recentServers.map((url) => (
+                    <button
+                      key={url}
+                      type="button"
+                      disabled={connecting}
+                      onClick={() => {
+                        setServerInput(url);
+                        void handleConnectServer(url);
+                      }}
+                      className="w-full text-left flex items-center justify-between gap-2 px-3 py-2 rounded-md border border-white/10 bg-[#0a0a0a] hover:border-white/30 text-[13px] text-white/90 transition-colors"
+                    >
+                      <span className="truncate">{url}</span>
+                      <ArrowRight size={13} className="text-[#777] shrink-0" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+          </div>
+        ) : step === 'auth' ? (
+          <div>
+            {/* Connected server pill with Change button */}
+            <div className="flex items-center justify-between gap-2 mb-5 px-3 py-2 rounded-md border border-white/10 bg-[#0a0a0a]">
+              <div className="flex items-center gap-2 min-w-0">
+                <Server size={13} className="text-[#8e8e8e] shrink-0" />
+                <span className="text-[12px] text-white/80 truncate">
+                  {serverUrl || window.location.origin}
+                </span>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  disconnectServer();
+                  setStep('server');
+                }}
+                className="text-[11px] font-medium text-[#8e8e8e] hover:text-white shrink-0 transition-colors"
+              >
+                Change
+              </button>
+            </div>
+
             <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
               {mode === 'register' ? 'Create your account' : 'Welcome back'}
             </h1>

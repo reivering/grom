@@ -1,6 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Heart, Loader2, Pin, Play, Shuffle, Trash2 } from 'lucide-react';
-import { api } from '../api';
+import { api, openArtistByName } from '../api';
 import { CoverArt } from '../components/CoverArt';
 import { TrackList } from '../components/TrackList';
 import { useLibrary } from '../context/LibraryContext';
@@ -29,10 +29,12 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
   const [error, setError] = useState<string | null>(null);
   const [playlist, setPlaylist] = useState<PlaylistDetail | null>(null);
   const [resource, setResource] = useState<LinkResource | null>(null);
+  const [showAllPopular, setShowAllPopular] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
     setError(null);
+    setShowAllPopular(false);
 
     if (view.kind === 'liked') {
       setLoading(false);
@@ -263,12 +265,94 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
         </div>
       </div>
 
+      {view.kind === 'artist' && tracks.length > 0 && (
+        <div className="mb-3 flex items-center justify-between">
+          <h2 className="text-[16px] font-bold text-white tracking-tight">Popular</h2>
+        </div>
+      )}
+
       <TrackList
-        tracks={tracks}
+        tracks={view.kind === 'artist' && !showAllPopular ? tracks.slice(0, 10) : tracks}
         showAlbum={view.kind !== 'album'}
         showCover={view.kind !== 'album'}
         onRemoveTrack={view.kind === 'playlist' ? handleRemoveTrack : undefined}
+        onArtistClick={(name) => void openArtistByName(name, onNavigate)}
       />
+
+      {view.kind === 'artist' && tracks.length > 10 && (
+        <button
+          onClick={() => setShowAllPopular((v) => !v)}
+          className="mt-3 px-3 py-1.5 text-[12px] font-semibold text-[#8e8e8e] hover:text-white transition-colors"
+        >
+          {showAllPopular ? 'Show less' : `See more (${tracks.length} tracks)`}
+        </button>
+      )}
+
+      {/* Artist Discography (Albums, EPs, Singles) */}
+      {view.kind === 'artist' && resource?.albums && resource.albums.length > 0 && (
+        <section className="mt-10">
+          <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
+            Discography ({resource.albums.length})
+          </h2>
+          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+            {resource.albums.map((alb) => (
+              <div
+                key={alb.id}
+                onClick={() => onNavigate({ kind: 'album', id: alb.id, source: alb.source })}
+                className="group cursor-pointer flex flex-col"
+              >
+                <div className="mb-2.5 aspect-square w-full overflow-hidden rounded-md">
+                  <CoverArt
+                    src={alb.cover_url}
+                    alt={alb.title}
+                    variant="album"
+                    className="w-full h-full rounded-md transition-transform duration-300 group-hover:scale-[1.03]"
+                    iconSize={28}
+                  />
+                </div>
+                <div className="text-[13px] font-semibold text-white truncate">{alb.title}</div>
+                <div className="text-[11px] text-[#8e8e8e] truncate mt-0.5">
+                  {alb.track_count ? `${alb.track_count} tracks` : 'Release'}
+                </div>
+              </div>
+            ))}
+          </div>
+        </section>
+      )}
+
+      {/* Fans also like (Related Artists) */}
+      {view.kind === 'artist' &&
+        resource?.related_artists &&
+        resource.related_artists.length > 0 && (
+          <section className="mt-10">
+            <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
+              Fans also like
+            </h2>
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+              {resource.related_artists.map((art) => (
+                <div
+                  key={art.id}
+                  onClick={() => onNavigate({ kind: 'artist', id: art.id, source: art.source })}
+                  className="group cursor-pointer flex flex-col"
+                >
+                  <div className="mb-2.5 aspect-square w-full overflow-hidden rounded-full">
+                    <CoverArt
+                      src={art.image_url}
+                      alt={art.name}
+                      variant="artist"
+                      className="w-full h-full rounded-full transition-transform duration-300 group-hover:scale-[1.03]"
+                      iconSize={28}
+                    />
+                  </div>
+                  <div className="text-[13px] font-semibold text-white truncate text-center">
+                    {art.name}
+                  </div>
+                  <div className="text-[11px] text-[#8e8e8e] text-center mt-0.5">Artist</div>
+                </div>
+              ))}
+            </div>
+          </section>
+        )}
     </div>
   );
 };

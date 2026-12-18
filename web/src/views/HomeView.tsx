@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Heart, Play, Plus, RefreshCw, Search } from 'lucide-react';
-import { api, getTrackCoverUrl } from '../api';
+import { api, getTrackCoverUrl, openArtistByName } from '../api';
+import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -254,7 +255,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                   {track.title}
                 </div>
                 <div className="text-[12px] text-[#8e8e8e] line-clamp-2 mt-0.5 leading-snug">
-                  {track.artist}
+                  <ArtistLinks
+                    artist={track.artist}
+                    onArtistClick={(a) => void openArtistByName(a, onNavigate)}
+                  />
                 </div>
               </div>
             ))}
@@ -304,7 +308,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                   {track.title}
                 </div>
                 <div className="text-[12px] text-[#8e8e8e] line-clamp-2 mt-0.5 leading-snug">
-                  {track.artist}
+                  <ArtistLinks
+                    artist={track.artist}
+                    onArtistClick={(a) => void openArtistByName(a, onNavigate)}
+                  />
                 </div>
               </div>
             ))}
@@ -378,7 +385,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                   {track.title}
                 </div>
                 <div className="text-[12px] text-[#8e8e8e] line-clamp-2 mt-0.5 leading-snug">
-                  {track.artist}
+                  <ArtistLinks
+                    artist={track.artist}
+                    onArtistClick={(a) => void openArtistByName(a, onNavigate)}
+                  />
                 </div>
               </div>
             ))}
@@ -459,7 +469,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                 <div className="text-[13px] font-semibold text-white truncate leading-snug">
                   {alb.title}
                 </div>
-                <div className="text-[12px] text-[#8e8e8e] truncate mt-0.5">{alb.artist}</div>
+                <div className="text-[12px] text-[#8e8e8e] truncate mt-0.5">
+                  <ArtistLinks
+                    artist={alb.artist}
+                    onArtistClick={(a) => void openArtistByName(a, onNavigate)}
+                  />
+                </div>
               </div>
             ))}
           </div>

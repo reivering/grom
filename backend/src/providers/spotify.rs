@@ -187,6 +187,8 @@ impl SpotifyResolver {
             cover_url,
             external_url: Some(external_url),
             tracks,
+            albums: vec![],
+            related_artists: vec![],
         })
     }
 }
@@ -346,5 +348,7 @@ fn parse_embed_entity(
         cover_url,
         external_url: Some(external_url),
         tracks,
+        albums: vec![],
+        related_artists: vec![],
     }
 }

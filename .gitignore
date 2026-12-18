@@ -1,11 +1,19 @@
 # Rust
 backend/target/
+desktop/target/
 **/*.rs.bk
+
+# Android build artifacts
+android/build/
+android/debug.keystore
+android/*.apk
+android/*.idsig
 
 # Node / Web
 web/node_modules/
 web/dist/
 web/.vite/
+web/tsconfig.tsbuildinfo
 
 # Env & local data
 .env

@@ -1,4 +1,5 @@
 import type {
+  AppView,
   AuthUser,
   DiscoveryResponse,
   LibrarySnapshot,
@@ -11,6 +12,108 @@ import type {
 } from './types';
 
 export const AUTH_TOKEN_KEY = 'grom_auth_token';
+export const SERVER_URL_KEY = 'grom_server_url';
+export const RECENT_SERVERS_KEY = 'grom_recent_servers';
+
+export function isNativeApp(): boolean {
+  if (typeof window === 'undefined') return false;
+  const w = window as unknown as Record<string, unknown>;
+  if (w.__TAURI_INTERNALS__ || w.__TAURI__ || w.GromAndroid) return true;
+  const proto = window.location.protocol;
+  if (proto === 'tauri:' || proto === 'file:' || proto === 'asset:') return true;
+  if (window.location.hostname === 'appassets.androidplatform.net') return true;
+  return false;
+}
+
+export function normalizeServerUrl(raw: string): string {
+  let s = raw.trim();
+  if (!s) return '';
+  if (!/^https?:\/\//i.test(s)) {
+    const looksLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.)/i.test(s);
+    s = `${looksLocal ? 'http' : 'https'}://${s}`;
+  }
+  s = s.replace(/\/+$/, '');
+  s = s.replace(/\/api$/i, '');
+  return s;
+}
+
+export function getServerUrl(): string {
+  try {
+    return localStorage.getItem(SERVER_URL_KEY) ?? '';
+  } catch {
+    return '';
+  }
+}
+
+export function getRecentServers(): string[] {
+  try {
+    const raw = localStorage.getItem(RECENT_SERVERS_KEY);
+    if (!raw) return [];
+    const arr = JSON.parse(raw);
+    return Array.isArray(arr) ? arr.filter((v): v is string => typeof v === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+export function setServerUrl(raw: string | null): string {
+  const normalized = raw ? normalizeServerUrl(raw) : '';
+  try {
+    if (normalized) {
+      localStorage.setItem(SERVER_URL_KEY, normalized);
+      const prev = getRecentServers().filter((u) => u !== normalized);
+      localStorage.setItem(RECENT_SERVERS_KEY, JSON.stringify([normalized, ...prev].slice(0, 5)));
+    } else {
+      localStorage.removeItem(SERVER_URL_KEY);
+    }
+  } catch {
+    // ignore
+  }
+  return normalized;
+}
+
+export function apiUrl(path: string): string {
+  if (/^https?:\/\//i.test(path)) return path;
+  const base = getServerUrl();
+  if (!base) return path;
+  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+export async function probeServer(rawUrl: string): Promise<string> {
+  const base = normalizeServerUrl(rawUrl);
+  if (!base) {
+    throw new Error('Please enter a server address');
+  }
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 7000);
+  try {
+    const res = await fetch(`${base}/api/health`, {
+      method: 'GET',
+      signal: controller.signal,
+    });
+    if (!res.ok) {
+      throw new Error(`Server returned HTTP ${res.status}`);
+    }
+    const data = (await res.json()) as { status?: string; service?: string };
+    if (data?.status !== 'ok') {
+      throw new Error('That address did not respond like a Grom server');
+    }
+    return base;
+  } catch (err) {
+    if (err instanceof DOMException && err.name === 'AbortError') {
+      throw new Error('Connection timed out. Check the server address and network.');
+    }
+    if (err instanceof Error && err.message.startsWith('Server returned')) {
+      throw err;
+    }
+    if (err instanceof Error && err.message.startsWith('That address')) {
+      throw err;
+    }
+    throw new Error('Could not reach server. Verify the URL and that Grom is running.');
+  } finally {
+    clearTimeout(timer);
+  }
+}
 
 export function getAuthToken(): string | null {
   try {
@@ -38,7 +141,7 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   if (init?.headers) {
     Object.assign(headers, init.headers);
   }
-  const res = await fetch(path, {
+  const res = await fetch(apiUrl(path), {
     ...init,
     headers,
   });
@@ -56,6 +159,26 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json();
 }
 
+export async function openArtistByName(
+  artistName: string,
+  onNavigate: (view: AppView) => void
+): Promise<void> {
+  const clean = artistName.replace(/[®™©]/g, '').trim();
+  if (!clean) return;
+  try {
+    const res = await api.search(clean, 1);
+    const exact =
+      res.artists.find((a) => a.name.toLowerCase() === clean.toLowerCase()) ?? res.artists[0];
+    if (exact) {
+      onNavigate({ kind: 'artist', id: exact.id, source: exact.source });
+      return;
+    }
+  } catch {
+    // fallback to search view
+  }
+  onNavigate({ kind: 'search', initialQuery: clean });
+}
+
 export function getTrackCoverUrl(track?: Track | null): string | null {
   if (!track) return null;
   if (track.cover_url) return track.cover_url;
@@ -64,7 +187,7 @@ export function getTrackCoverUrl(track?: Track | null): string | null {
   if (track.spotify_id) params.set('spotify_id', track.spotify_id);
   if (track.artist) params.set('artist', track.artist);
   if (track.title) params.set('title', track.title);
-  return `/api/artwork?${params.toString()}`;
+  return apiUrl(`/api/artwork?${params.toString()}`);
 }
 
 export function buildHlsUrl(track: Track): string {
@@ -74,7 +197,7 @@ export function buildHlsUrl(track: Track): string {
   if (track.artist) params.set('artist', track.artist);
   if (track.duration_sec) params.set('duration', String(track.duration_sec));
   if (track.youtube_id) params.set('youtube_id', track.youtube_id);
-  return `/api/hls/playlist.m3u8?${params.toString()}`;
+  return apiUrl(`/api/hls/playlist.m3u8?${params.toString()}`);
 }
 
 export function buildStreamUrl(track: Track): string {
@@ -84,7 +207,7 @@ export function buildStreamUrl(track: Track): string {
   if (track.artist) params.set('artist', track.artist);
   if (track.duration_sec) params.set('duration', String(track.duration_sec));
   if (track.youtube_id) params.set('youtube_id', track.youtube_id);
-  return `/api/stream?${params.toString()}`;
+  return apiUrl(`/api/stream?${params.toString()}`);
 }
 
 export const api = {

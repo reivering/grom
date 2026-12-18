@@ -1,5 +1,6 @@
 import React, { useCallback, useState } from 'react';
 import { Loader2 } from 'lucide-react';
+import { openArtistByName } from './api';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { ImportModal } from './components/ImportModal';
 import { PlayerBar } from './components/PlayerBar';
@@ -66,6 +67,13 @@ const AppShell: React.FC = () => {
     [view.kind, navigate]
   );
 
+  const handleArtistClick = useCallback(
+    (artistName: string) => {
+      void openArtistByName(artistName, navigate);
+    },
+    [navigate]
+  );
+
   const handleToggleLyrics = useCallback(() => {
     if (view.kind === 'lyrics') {
       if (histIdx > 0) goBack();
@@ -82,9 +90,13 @@ const AppShell: React.FC = () => {
         {view.kind === 'lyrics' ? (
           <div className="flex-1 min-w-0 h-full flex overflow-hidden">
             <div className="flex-1 min-w-0 h-full">
-              <LyricsView onClose={handleToggleLyrics} />
+              <LyricsView onClose={handleToggleLyrics} onArtistClick={handleArtistClick} />
             </div>
-            <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} />
+            <QueueDrawer
+              open={queueOpen}
+              onClose={() => setQueueOpen(false)}
+              onArtistClick={handleArtistClick}
+            />
           </div>
         ) : (
           <>
@@ -135,7 +147,11 @@ const AppShell: React.FC = () => {
               </main>
             </div>
 
-            <QueueDrawer open={queueOpen} onClose={() => setQueueOpen(false)} />
+            <QueueDrawer
+              open={queueOpen}
+              onClose={() => setQueueOpen(false)}
+              onArtistClick={handleArtistClick}
+            />
           </>
         )}
       </div>
@@ -147,6 +163,7 @@ const AppShell: React.FC = () => {
         lyricsActive={view.kind === 'lyrics'}
         onToggleLyrics={handleToggleLyrics}
         onOpenFullscreen={() => setFullscreenOpen(true)}
+        onArtistClick={handleArtistClick}
       />
 
       {/* Modals & Overlays */}
@@ -160,13 +177,14 @@ const AppShell: React.FC = () => {
         open={fullscreenOpen}
         onClose={() => setFullscreenOpen(false)}
         onOpenLyrics={() => navigate({ kind: 'lyrics' })}
+        onArtistClick={handleArtistClick}
       />
     </div>
   );
 };
 
 const AuthGate: React.FC = () => {
-  const { user, loading } = useAuth();
+  const { user, needsServer, loading } = useAuth();
   const [onboardingDismissed, setOnboardingDismissed] = useState(false);
 
   if (loading) {
@@ -177,7 +195,7 @@ const AuthGate: React.FC = () => {
     );
   }
 
-  if (!user || (!user.onboarding_completed && !onboardingDismissed)) {
+  if (needsServer || !user || (!user.onboarding_completed && !onboardingDismissed)) {
     return <OnboardingView onFinished={() => setOnboardingDismissed(true)} />;
   }
 

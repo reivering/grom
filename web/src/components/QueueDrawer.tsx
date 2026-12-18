@@ -2,14 +2,16 @@ import React from 'react';
 import { Infinity as InfinityIcon, Loader2, Trash2, X } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { usePlayer } from '../context/PlayerContext';
+import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
 
 interface QueueDrawerProps {
   open: boolean;
   onClose: () => void;
+  onArtistClick?: (artistName: string) => void;
 }
 
-export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose }) => {
+export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose, onArtistClick }) => {
   const {
     currentTrack,
     queue,
@@ -69,7 +71,9 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose }) => {
                 <div className="text-[13px] font-semibold text-white truncate">
                   {currentTrack.title}
                 </div>
-                <div className="text-[11px] text-[#8e8e8e] truncate">{currentTrack.artist}</div>
+                <div className="text-[11px] text-[#8e8e8e] truncate">
+                  <ArtistLinks artist={currentTrack.artist} onArtistClick={onArtistClick} />
+                </div>
               </div>
             </div>
           </div>
@@ -110,7 +114,9 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose }) => {
                         <div className="text-[13px] font-medium text-white truncate">
                           {track.title}
                         </div>
-                        <div className="text-[11px] text-[#8e8e8e] truncate">{track.artist}</div>
+                        <div className="text-[11px] text-[#8e8e8e] truncate">
+                          <ArtistLinks artist={track.artist} onArtistClick={onArtistClick} />
+                        </div>
                       </div>
                     </button>
                     <button

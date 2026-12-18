@@ -5,20 +5,25 @@ import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
 import type { Track } from '../types';
+import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
 
 interface TrackListProps {
   tracks: Track[];
   showAlbum?: boolean;
   showCover?: boolean;
+  singleTrackPlay?: boolean;
   onRemoveTrack?: (trackId: string) => void;
+  onArtistClick?: (artistName: string) => void;
 }
 
 export const TrackList: React.FC<TrackListProps> = ({
   tracks,
   showAlbum = true,
   showCover = true,
+  singleTrackPlay = false,
   onRemoveTrack,
+  onArtistClick,
 }) => {
   const { currentTrack, isPlaying, playTrack, togglePlay, enqueue } = usePlayer();
   const { library, isLiked, toggleLike, addTrackToPlaylist } = useLibrary();
@@ -60,7 +65,9 @@ export const TrackList: React.FC<TrackListProps> = ({
           return (
             <div
               key={`${track.id}-${idx}`}
-              onDoubleClick={() => playTrack(track, tracks, idx)}
+              onDoubleClick={() =>
+                singleTrackPlay ? playTrack(track) : playTrack(track, tracks, idx)
+              }
               className={`group relative grid items-center gap-4 px-3 py-2 rounded transition-colors hover:bg-white/[0.06] ${
                 isCurrent ? 'bg-white/[0.04]' : ''
               } ${
@@ -87,7 +94,13 @@ export const TrackList: React.FC<TrackListProps> = ({
                   )}
                 </span>
                 <button
-                  onClick={() => (isCurrent ? togglePlay() : playTrack(track, tracks, idx))}
+                  onClick={() =>
+                    isCurrent
+                      ? togglePlay()
+                      : singleTrackPlay
+                        ? playTrack(track)
+                        : playTrack(track, tracks, idx)
+                  }
                   className="hidden group-hover:flex items-center justify-center text-white"
                   title={isCurrent && isPlaying ? 'Pause' : 'Play'}
                 >
@@ -116,7 +129,9 @@ export const TrackList: React.FC<TrackListProps> = ({
                   >
                     {track.title}
                   </div>
-                  <div className="text-[12px] text-[#8e8e8e] truncate">{track.artist}</div>
+                  <div className="text-[12px] text-[#8e8e8e] truncate">
+                    <ArtistLinks artist={track.artist} onArtistClick={onArtistClick} />
+                  </div>
                 </div>
               </div>
 

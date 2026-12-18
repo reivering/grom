@@ -61,4 +61,8 @@ pub struct LinkResource {
     pub cover_url: Option<String>,
     pub external_url: Option<String>,
     pub tracks: Vec<Track>,
+    #[serde(default)]
+    pub albums: Vec<AlbumSummary>,
+    #[serde(default)]
+    pub related_artists: Vec<ArtistSummary>,
 }

@@ -21,6 +21,7 @@ import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
+import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
 
 interface PlayerBarProps {
@@ -29,6 +30,7 @@ interface PlayerBarProps {
   lyricsActive: boolean;
   onToggleLyrics: () => void;
   onOpenFullscreen: () => void;
+  onArtistClick: (artistName: string) => void;
 }
 
 export const PlayerBar: React.FC<PlayerBarProps> = ({
@@ -37,6 +39,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
   lyricsActive,
   onToggleLyrics,
   onOpenFullscreen,
+  onArtistClick,
 }) => {
   const {
     currentTrack,
@@ -88,7 +91,11 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
                 {currentTrack.title}
               </div>
               <div className="text-[11px] text-[#8e8e8e] truncate mt-0.5">
-                {error ? <span className="text-white/70">{error}</span> : currentTrack.artist}
+                {error ? (
+                  <span className="text-white/70">{error}</span>
+                ) : (
+                  <ArtistLinks artist={currentTrack.artist} onArtistClick={onArtistClick} />
+                )}
               </div>
             </div>
             <button

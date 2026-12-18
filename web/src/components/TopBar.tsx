@@ -7,6 +7,7 @@ import {
   Maximize2,
   Mic2,
   Search,
+  Server,
   User,
   X,
 } from 'lucide-react';
@@ -42,7 +43,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   onToggleLyrics,
   onOpenFullscreen,
 }) => {
-  const { user, logout } = useAuth();
+  const { user, serverUrl, disconnectServer, logout } = useAuth();
   const { library, updateDisplayName } = useLibrary();
   const [editingProfile, setEditingProfile] = useState(false);
   const [nameInput, setNameInput] = useState(library.settings.display_name);
@@ -179,17 +180,35 @@ export const TopBar: React.FC<TopBarProps> = ({
                 </div>
               </form>
               {user && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    setEditingProfile(false);
-                    void logout();
-                  }}
-                  className="mt-3 pt-2.5 w-full border-t border-white/[0.1] flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
-                >
-                  <LogOut size={13} />
-                  <span>Sign out</span>
-                </button>
+                <div className="mt-3 pt-2.5 border-t border-white/[0.1] flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingProfile(false);
+                      disconnectServer();
+                    }}
+                    className="w-full flex items-center justify-between gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                  >
+                    <span className="flex items-center gap-2 truncate">
+                      <Server size={13} className="shrink-0" />
+                      <span className="truncate">
+                        {serverUrl ? serverUrl.replace(/^https?:\/\//, '') : 'Change server'}
+                      </span>
+                    </span>
+                    <span className="text-[11px] text-[#666] shrink-0">Switch</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingProfile(false);
+                      void logout();
+                    }}
+                    className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                  >
+                    <LogOut size={13} />
+                    <span>Sign out</span>
+                  </button>
+                </div>
               )}
             </div>
           )}

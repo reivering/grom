@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Clock, Loader2, Play, Plus, Search as SearchIcon, X } from 'lucide-react';
-import { api, getTrackCoverUrl } from '../api';
+import { api, getTrackCoverUrl, openArtistByName } from '../api';
+import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
 import { TrackList } from '../components/TrackList';
 import { useAuth } from '../context/AuthContext';
@@ -243,7 +244,10 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
                         {item.album.title}
                       </div>
                       <div className="text-[12px] text-[#8e8e8e] truncate mt-0.5">
-                        {item.album.artist}
+                        <ArtistLinks
+                          artist={item.album.artist}
+                          onArtistClick={(a) => void openArtistByName(a, onNavigate)}
+                        />
                       </div>
                     </div>
                   );
@@ -297,7 +301,14 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
                       {t ? t.title : item.query}
                     </div>
                     <div className="text-[12px] text-[#8e8e8e] truncate mt-0.5">
-                      {t ? t.artist : 'Search'}
+                      {t ? (
+                        <ArtistLinks
+                          artist={t.artist}
+                          onArtistClick={(a) => void openArtistByName(a, onNavigate)}
+                        />
+                      ) : (
+                        'Search'
+                      )}
                     </div>
                   </div>
                 );
@@ -361,17 +372,101 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
             </div>
           </div>
 
-          <TrackList tracks={results.resolved_link.tracks} />
+          <TrackList
+            tracks={results.resolved_link.tracks}
+            onArtistClick={(name) => void openArtistByName(name, onNavigate)}
+          />
         </section>
       )}
 
       {!loading && results && !results.resolved_link && (
         <>
-          {/* Tracks */}
-          {results.tracks.length > 0 && (
+          {/* Top Result (Artist) + Top Songs hero when an artist matches */}
+          {results.artists.length > 0 && (
+            <section className="mb-9 grid grid-cols-1 lg:grid-cols-[320px_1fr] gap-6">
+              <div>
+                <h2 className="text-[16px] font-bold text-white tracking-tight mb-3">Top result</h2>
+                {(() => {
+                  const topArtist = results.artists[0];
+                  return (
+                    <div
+                      onClick={() => {
+                        pushRecent({
+                          kind: 'artist',
+                          key: `art:${topArtist.id}`,
+                          artist: topArtist,
+                          ts: Date.now(),
+                        });
+                        onNavigate({ kind: 'artist', id: topArtist.id, source: topArtist.source });
+                      }}
+                      className="group relative p-5 rounded-lg bg-[#0d0d0d] hover:bg-white/[0.08] border border-white/[0.08] transition-colors cursor-pointer flex flex-col justify-between min-h-[216px]"
+                    >
+                      <CoverArt
+                        src={topArtist.image_url}
+                        alt={topArtist.name}
+                        variant="artist"
+                        className="w-24 h-24 rounded-full mb-4 shadow-xl"
+                        iconSize={36}
+                      />
+                      <div>
+                        <div className="text-[26px] font-bold text-white tracking-tight truncate">
+                          {topArtist.name}
+                        </div>
+                        <div className="mt-1.5 inline-flex items-center gap-2">
+                          <span className="text-[11px] font-medium uppercase tracking-wider text-white/80 bg-white/[0.1] rounded-full px-2.5 py-0.5">
+                            Artist
+                          </span>
+                        </div>
+                      </div>
+                      <button
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          try {
+                            const detail = await api.getDeezerArtist(topArtist.id);
+                            if (detail.tracks.length > 0) playList(detail.tracks, 0);
+                          } catch {
+                            onNavigate({ kind: 'artist', id: topArtist.id, source: topArtist.source });
+                          }
+                        }}
+                        title={`Play ${topArtist.name}`}
+                        className="absolute bottom-5 right-5 w-11 h-11 rounded-full bg-white text-black flex items-center justify-center opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all shadow-2xl"
+                      >
+                        <Play size={18} fill="currentColor" className="ml-0.5" />
+                      </button>
+                    </div>
+                  );
+                })()}
+              </div>
+
+              {results.tracks.length > 0 && (
+                <div className="min-w-0">
+                  <h2 className="text-[16px] font-bold text-white tracking-tight mb-3">Songs</h2>
+                  <TrackList
+                    tracks={results.tracks.slice(0, 5)}
+                    showAlbum={false}
+                    singleTrackPlay
+                    onArtistClick={(name) => void openArtistByName(name, onNavigate)}
+                  />
+                </div>
+              )}
+            </section>
+          )}
+
+          {/* Remaining Tracks (or full list if no artist hero) */}
+          {results.tracks.length > (results.artists.length > 0 ? 5 : 0) && (
             <section className="mb-9">
-              <h2 className="text-[16px] font-bold text-white tracking-tight mb-3">Songs</h2>
-              <TrackList tracks={results.tracks.slice(0, 12)} />
+              <h2 className="text-[16px] font-bold text-white tracking-tight mb-3">
+                {results.artists.length > 0 ? 'More songs' : 'Songs'}
+              </h2>
+              <TrackList
+                tracks={
+                  results.artists.length > 0
+                    ? results.tracks.slice(5, 15)
+                    : results.tracks.slice(0, 12)
+                }
+                singleTrackPlay
+                onArtistClick={(name) => void openArtistByName(name, onNavigate)}
+              />
             </section>
           )}
 
@@ -399,7 +494,12 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
                       />
                     </div>
                     <div className="text-[13px] font-semibold text-white truncate">{alb.title}</div>
-                    <div className="text-[12px] text-[#8e8e8e] truncate mt-0.5">{alb.artist}</div>
+                    <div className="text-[12px] text-[#8e8e8e] truncate mt-0.5">
+                      <ArtistLinks
+                        artist={alb.artist}
+                        onArtistClick={(a) => void openArtistByName(a, onNavigate)}
+                      />
+                    </div>
                   </div>
                 ))}
               </div>

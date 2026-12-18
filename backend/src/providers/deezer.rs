@@ -170,29 +170,73 @@ impl DeezerClient {
             cover_url: cover,
             external_url: album.link,
             tracks,
+            albums: vec![],
+            related_artists: vec![],
         })
     }
 
     pub async fn get_artist(&self, id: &str) -> Result<LinkResource, AppError> {
-        let artist_url = format!("https://api.deezer.com/artist/{}", urlencoding::encode(id));
-        let top_url = format!(
-            "https://api.deezer.com/artist/{}/top?limit=25",
-            urlencoding::encode(id)
-        );
-        let (artist_res, top_res) = tokio::join!(
+        let enc_id = urlencoding::encode(id);
+        let artist_url = format!("https://api.deezer.com/artist/{enc_id}");
+        let top_url = format!("https://api.deezer.com/artist/{enc_id}/top?limit=50");
+        let albums_url = format!("https://api.deezer.com/artist/{enc_id}/albums?limit=50");
+        let related_url = format!("https://api.deezer.com/artist/{enc_id}/related?limit=12");
+
+        let (artist_res, top_res, albums_res, related_res) = tokio::join!(
             self.http.get(&artist_url).send(),
-            self.http.get(&top_url).send()
+            self.http.get(&top_url).send(),
+            self.http.get(&albums_url).send(),
+            self.http.get(&related_url).send(),
         );
+
         let artist: DzArtistDetail = artist_res?.json().await?;
         if artist.id.is_none() {
             return Err(AppError::NotFound(format!("Deezer artist {id} not found")));
         }
-        let top: DzList<DzTrack> = top_res?.json().await.unwrap_or_default();
+        let top: DzList<DzTrack> = match top_res {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(_) => DzList::default(),
+        };
+        let raw_albums: DzList<DzAlbumSearch> = match albums_res {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(_) => DzList::default(),
+        };
+        let raw_related: DzList<DzArtist> = match related_res {
+            Ok(r) => r.json().await.unwrap_or_default(),
+            Err(_) => DzList::default(),
+        };
+
         let name = artist.name.unwrap_or_else(|| "Unknown Artist".to_string());
         let cover = artist
             .picture_big
             .or(artist.picture_medium)
             .or(artist.picture);
+
+        let mut seen_albums = std::collections::HashSet::new();
+        let albums: Vec<AlbumSummary> = raw_albums
+            .data
+            .into_iter()
+            .filter(|a| seen_albums.insert(a.title.to_lowercase()))
+            .map(|a| AlbumSummary {
+                id: a.id.to_string(),
+                title: a.title,
+                artist: name.clone(),
+                cover_url: a.cover_big.or(a.cover_medium).or(a.cover),
+                track_count: a.nb_tracks,
+                source: "deezer".to_string(),
+            })
+            .collect();
+
+        let related_artists: Vec<ArtistSummary> = raw_related
+            .data
+            .into_iter()
+            .map(|a| ArtistSummary {
+                id: a.id.to_string(),
+                name: a.name,
+                image_url: a.picture_big.or(a.picture_medium).or(a.picture),
+                source: "deezer".to_string(),
+            })
+            .collect();
 
         Ok(LinkResource {
             kind: ResourceKind::Artist,
@@ -204,6 +248,8 @@ impl DeezerClient {
             cover_url: cover,
             external_url: artist.link,
             tracks: top.data.into_iter().map(Into::into).collect(),
+            albums,
+            related_artists,
         })
     }
 }

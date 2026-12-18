@@ -1,6 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Mic2, Minimize2 } from 'lucide-react';
 import { api, getTrackCoverUrl } from '../api';
+import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
 import { usePlayer } from '../context/PlayerContext';
 import { parseLrc } from '../lib/format';
@@ -9,9 +10,14 @@ import type { LyricsResponse } from '../types';
 interface LyricsViewProps {
   compact?: boolean;
   onClose?: () => void;
+  onArtistClick?: (artistName: string) => void;
 }
 
-export const LyricsView: React.FC<LyricsViewProps> = ({ compact = false, onClose }) => {
+export const LyricsView: React.FC<LyricsViewProps> = ({
+  compact = false,
+  onClose,
+  onArtistClick,
+}) => {
   const { currentTrack, currentTime, seek } = usePlayer();
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [loading, setLoading] = useState(false);
@@ -238,7 +244,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({ compact = false, onClose
                   {currentTrack.title}
                 </div>
                 <div className="text-[13px] text-white/60 truncate mt-0.5">
-                  {currentTrack.artist}
+                  <ArtistLinks artist={currentTrack.artist} onArtistClick={onArtistClick} />
                 </div>
               </div>
             </div>
