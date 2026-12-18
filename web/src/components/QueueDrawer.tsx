@@ -29,7 +29,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose, onArtis
   const upcoming = currentIndex >= 0 ? queue.slice(currentIndex + 1) : [];
 
   return (
-    <aside className="w-[310px] shrink-0 h-full bg-black border-l border-white/[0.12] flex flex-col select-none z-20">
+    <aside className="fixed inset-0 z-40 md:static md:w-[310px] shrink-0 h-full bg-black border-l border-white/[0.12] flex flex-col select-none">
       <div className="h-[54px] px-4 flex items-center justify-between border-b border-white/[0.1]">
         <span className="text-[14px] font-semibold text-white">Queue</span>
         <div className="flex items-center gap-2">

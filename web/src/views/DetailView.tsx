@@ -140,34 +140,38 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
   };
 
   return (
-    <div className="px-6 pt-4 pb-14 select-none">
+    <div className="px-4 md:px-6 pt-3 md:pt-4 pb-10 select-none">
       {/* Frameless OLED header */}
-      <div className="flex flex-col sm:flex-row sm:items-end gap-6 pb-6 mb-6 border-b border-white/[0.1]">
+      <div className="flex flex-col items-center text-center sm:text-left sm:flex-row sm:items-end gap-4 sm:gap-6 pb-5 sm:pb-6 mb-5 sm:mb-6 border-b border-white/[0.1]">
         {view.kind === 'liked' ? (
-          <div className="w-40 h-40 rounded-md bg-[#141414] border border-white/[0.08] flex items-center justify-center shrink-0">
-            <Heart size={48} className="text-white" fill="currentColor" />
+          <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-md bg-[#141414] border border-white/[0.08] flex items-center justify-center shrink-0">
+            <Heart size={44} className="text-white" fill="currentColor" />
           </div>
         ) : (
           <CoverArt
             src={coverUrl}
             alt={title}
             variant={isArtist ? 'artist' : view.kind === 'album' ? 'album' : 'track'}
-            className={isArtist ? 'w-40 h-40 rounded-full' : 'w-40 h-40 rounded-md'}
+            className={
+              isArtist
+                ? 'w-36 h-36 sm:w-40 sm:h-40 rounded-full shrink-0'
+                : 'w-44 h-44 sm:w-40 sm:h-40 rounded-md shrink-0'
+            }
             iconSize={44}
           />
         )}
 
-        <div className="min-w-0 flex-1">
+        <div className="min-w-0 w-full flex-1">
           <div className="text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1">
             {kindLabel}
           </div>
-          <h1 className="text-[32px] font-bold tracking-tight text-white leading-tight truncate">
+          <h1 className="text-[26px] sm:text-[32px] font-bold tracking-tight text-white leading-tight truncate">
             {title}
           </h1>
           {subtitle && <div className="text-[13px] text-[#8e8e8e] mt-1.5">{subtitle}</div>}
 
           {/* Action buttons */}
-          <div className="flex flex-wrap items-center gap-3 mt-5">
+          <div className="flex flex-wrap items-center justify-center sm:justify-start gap-2.5 sm:gap-3 mt-4 sm:mt-5">
             <button
               onClick={() => playList(tracks, 0, false)}
               disabled={tracks.length === 0}

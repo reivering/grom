@@ -30,13 +30,29 @@ cat > "$WORK/res/mipmap-anydpi-v26/ic_launcher.xml" <<'EOF'
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@android:color/black" />
     <foreground>
-        <inset android:inset="22%">
+        <inset android:inset="4%">
             <vector android:width="108dp" android:height="108dp"
-                android:viewportWidth="24" android:viewportHeight="24">
-                <path android:fillColor="#FFFFFF"
-                    android:pathData="M12,2C6.48,2 2,6.48 2,12s4.48,10 10,10 10,-4.48 10,-10S17.52,2 12,2zM12,15c-1.66,0 -3,-1.34 -3,-3s1.34,-3 3,-3 3,1.34 3,3 -1.34,3 -3,3z"/>
-                <path android:fillColor="#000000"
-                    android:pathData="M12,10.5c-0.83,0 -1.5,0.67 -1.5,1.5s0.67,1.5 1.5,1.5 1.5,-0.67 1.5,-1.5 -0.67,-1.5 -1.5,-1.5z"/>
+                android:viewportWidth="512" android:viewportHeight="512">
+                <!-- Outer G arc -->
+                <path
+                    android:pathData="M354.1,167.67 A132,132 0 1,0 388,256"
+                    android:strokeColor="#FFFFFF"
+                    android:strokeWidth="44"
+                    android:strokeLineCap="butt" />
+                <!-- Horizontal crossbar -->
+                <path
+                    android:pathData="M256,234 L410,234 L410,278 L256,278 Z"
+                    android:fillColor="#FFFFFF" />
+                <!-- Concentric inner vinyl groove arc -->
+                <path
+                    android:pathData="M313.96,203.81 A78,78 0 1,0 256,334"
+                    android:strokeColor="#73FFFFFF"
+                    android:strokeWidth="14"
+                    android:strokeLineCap="round" />
+                <!-- Center turntable spindle dot -->
+                <path
+                    android:pathData="M256,234 A22,22 0 1,0 256,278 A22,22 0 1,0 256,234 Z"
+                    android:fillColor="#FFFFFF" />
             </vector>
         </inset>
     </foreground>

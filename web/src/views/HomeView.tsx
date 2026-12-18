@@ -112,15 +112,15 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
     library.saved_artists.length === 0;
 
   return (
-    <div className="px-6 pt-3 pb-14 select-none">
+    <div className="px-4 md:px-6 pt-2 md:pt-3 pb-8 md:pb-14 select-none">
       {/* Greeting */}
-      <h1 className="text-[28px] font-bold tracking-tight text-white mb-5">
+      <h1 className="text-[24px] md:text-[28px] font-bold tracking-tight text-white mb-4 md:mb-5">
         {name ? `${greeting} ${name}` : greeting}
       </h1>
 
-      {/* Frameless 4x2 Quick-access grid matching the screenshot */}
+      {/* Frameless Quick-access grid */}
       {quickItems.length > 0 && (
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-x-6 gap-y-2.5 mb-9">
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-x-6 md:gap-y-2.5 mb-7 md:mb-9">
           {quickItems.map((item) => (
             <div
               key={item.key}
@@ -131,24 +131,24 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                   onNavigate({ kind: 'album', id: item.id, source: item.source });
                 else playTrack(library.recently_played[item.trackIdx], library.recently_played, item.trackIdx);
               }}
-              className="group flex items-center gap-3.5 rounded hover:bg-white/[0.06] pr-3 cursor-pointer transition-colors"
+              className="group flex items-center gap-2.5 md:gap-3.5 rounded-md bg-white/[0.06] md:bg-transparent hover:bg-white/[0.08] pr-2.5 md:pr-3 cursor-pointer transition-colors overflow-hidden"
             >
               {item.kind === 'liked' ? (
                 <div className="w-12 h-12 rounded bg-[#141414] border border-white/[0.08] flex items-center justify-center shrink-0">
                   <Heart size={19} className="text-white" fill="currentColor" />
                 </div>
               ) : (
-                <CoverArt src={item.cover} alt={item.title} className="w-12 h-12 rounded" />
+                <CoverArt src={item.cover} alt={item.title} className="w-12 h-12 rounded shrink-0" />
               )}
 
-              <span className="text-[13px] font-semibold text-white truncate flex-1">
+              <span className="text-[12px] md:text-[13px] font-semibold text-white truncate flex-1 min-w-0">
                 {item.title}
               </span>
 
               <button
                 onClick={(e) => handleQuickPlay(e, item)}
                 title="Play"
-                className="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center opacity-0 group-hover:opacity-100 hover:scale-105 transition-all shrink-0"
+                className="hidden md:flex w-8 h-8 rounded-full bg-white text-black items-center justify-center opacity-0 group-hover:opacity-100 hover:scale-105 transition-all shrink-0"
               >
                 <Play size={14} fill="currentColor" className="ml-0.5" />
               </button>
@@ -227,7 +227,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
             </div>
           </div>
 
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
             {discovery.made_for_you.slice(0, 8).map((track, idx) => (
               <div
                 key={`mfy-${track.id}-${idx}`}
@@ -280,7 +280,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
               Play radio
             </button>
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
             {discovery.because_you_like.tracks.slice(0, 8).map((track, idx) => (
               <div
                 key={`byl-${track.id}-${idx}`}
@@ -325,7 +325,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
           <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
             Artists you might like
           </h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
             {discovery.related_artists.slice(0, 8).map((art) => (
               <div
                 key={`rel-${art.id}`}
@@ -357,7 +357,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
           <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
             Recently played
           </h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
             {library.recently_played.slice(0, 16).map((track, idx) => (
               <div
                 key={`${track.id}-${idx}`}
@@ -408,7 +408,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
               + Import / Create
             </button>
           </div>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
             {library.playlists.map((pl) => (
               <div
                 key={pl.id}
@@ -450,7 +450,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       {library.saved_albums.length > 0 && (
         <section className="mb-9">
           <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">Saved albums</h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
             {library.saved_albums.map((alb) => (
               <div
                 key={alb.id}
@@ -485,7 +485,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       {library.saved_artists.length > 0 && (
         <section className="mb-9">
           <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">Your artists</h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
             {library.saved_artists.map((art) => (
               <div
                 key={art.id}

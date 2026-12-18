@@ -55,10 +55,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-[54px] shrink-0 bg-black flex items-center justify-between px-6 select-none relative z-20">
-      {/* Left: history arrows + borderless inline search matching screenshot */}
-      <div className="flex items-center gap-4 flex-1 max-w-xl">
-        <div className="flex items-center gap-2">
+    <header className="h-[52px] shrink-0 bg-black flex items-center justify-between px-3.5 md:px-6 gap-2 select-none relative z-20">
+      {/* Left: history arrows (desktop) + borderless inline search */}
+      <div className="flex items-center gap-2 md:gap-4 flex-1 min-w-0 max-w-xl">
+        <div className="hidden md:flex items-center gap-2">
           <button
             onClick={onBack}
             disabled={!canGoBack}
@@ -105,25 +105,25 @@ export const TopBar: React.FC<TopBarProps> = ({
       </div>
 
       {/* Right utility controls */}
-      <div className="flex items-center gap-3.5 text-[#8e8e8e]">
+      <div className="flex items-center gap-2 md:gap-3.5 text-[#8e8e8e] shrink-0">
         <button
           onClick={onToggleLyrics}
           title="Lyrics"
-          className={`p-1.5 rounded hover:text-white transition-colors ${lyricsActive ? 'text-white' : ''}`}
+          className={`hidden md:inline-flex p-1.5 rounded hover:text-white transition-colors ${lyricsActive ? 'text-white' : ''}`}
         >
           <Mic2 size={16} strokeWidth={1.8} />
         </button>
         <button
           onClick={onToggleQueue}
           title="Queue"
-          className={`p-1.5 rounded hover:text-white transition-colors ${queueOpen ? 'text-white' : ''}`}
+          className={`hidden md:inline-flex p-1.5 rounded hover:text-white transition-colors ${queueOpen ? 'text-white' : ''}`}
         >
           <ListMusic size={16} strokeWidth={1.8} />
         </button>
         <button
           onClick={onOpenFullscreen}
           title="Fullscreen Now Playing"
-          className="p-1.5 rounded hover:text-white transition-colors"
+          className="hidden md:inline-flex p-1.5 rounded hover:text-white transition-colors"
         >
           <Maximize2 size={15} strokeWidth={1.8} />
         </button>

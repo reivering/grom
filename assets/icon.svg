@@ -1,4 +1,28 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
-  <rect width="64" height="64" rx="14" fill="#dc2626"/>
-  <text x="32" y="32" dy="0.35em" text-anchor="middle" font-family="ui-sans-serif, system-ui, -apple-system, sans-serif" font-size="32" font-weight="600" fill="#ffffff">G</text>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" fill="none">
+  <!-- OLED pure black rounded canvas with subtle hairline edge -->
+  <rect width="512" height="512" rx="116" fill="#000000"/>
+  <rect x="2" y="2" width="508" height="508" rx="114" stroke="#262626" stroke-width="4"/>
+
+  <!-- Geometric G / vinyl disc emblem centered at (256, 256) -->
+  <!-- Outer arc: R=132, stroke=44 (outer=154, inner=110), from -42 deg CCW to 0 deg -->
+  <path
+    d="M 354.1 167.67 A 132 132 0 1 0 388 256"
+    stroke="#FFFFFF"
+    stroke-width="44"
+    stroke-linecap="butt"
+  />
+  <!-- Horizontal crossbar meeting the outer arc flush at x=410 (256 + 154) -->
+  <rect x="256" y="234" width="154" height="44" fill="#FFFFFF"/>
+
+  <!-- Concentric inner vinyl groove arc -->
+  <path
+    d="M 313.96 203.81 A 78 78 0 1 0 256 334"
+    stroke="#FFFFFF"
+    stroke-opacity="0.45"
+    stroke-width="14"
+    stroke-linecap="round"
+  />
+
+  <!-- Center turntable spindle dot (exact match to 44px bar height) -->
+  <circle cx="256" cy="256" r="22" fill="#FFFFFF"/>
 </svg>

@@ -73,7 +73,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   if (collapsed) {
     return (
-      <aside className="w-[72px] shrink-0 h-full bg-black flex flex-col items-center py-3 select-none border-r border-white/[0.08]">
+      <aside className="hidden md:flex w-[72px] shrink-0 h-full bg-black flex-col items-center py-3 select-none border-r border-white/[0.08]">
         <div className="flex flex-col items-center gap-3 w-full px-2">
           <button
             onClick={() => onNavigate({ kind: 'home' })}
@@ -135,7 +135,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   }
 
   return (
-    <aside className="w-[248px] shrink-0 h-full bg-black flex flex-col select-none pr-2 pl-4 pt-3">
+    <aside className="hidden md:flex w-[248px] shrink-0 h-full bg-black flex-col select-none pr-2 pl-4 pt-3">
       {/* Top primary navigation */}
       <nav className="flex flex-col gap-1 pb-3">
         <button

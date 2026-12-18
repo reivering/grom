@@ -74,7 +74,7 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
   const coverUrl = getTrackCoverUrl(currentTrack);
 
   return (
-    <div className="fixed inset-0 bg-[#0b0b0c] z-50 flex flex-col justify-between p-8 sm:p-12 select-none overflow-hidden">
+    <div className="fixed inset-0 bg-[#0b0b0c] z-50 flex flex-col justify-between p-5 sm:p-12 select-none overflow-hidden">
       {/* Ambient blurred cover backdrop matching LyricsView */}
       {coverUrl && (
         <img
@@ -131,7 +131,7 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
             <CoverArt
               src={coverUrl}
               alt={currentTrack.title}
-              className="w-72 h-72 sm:w-96 sm:h-96 rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.75)] mb-7"
+              className="w-64 h-64 sm:w-96 sm:h-96 rounded-lg shadow-[0_24px_64px_rgba(0,0,0,0.75)] mb-6 sm:mb-7"
               iconSize={64}
             />
             <div className="flex items-center gap-3 max-w-full">
@@ -193,10 +193,10 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center justify-between">
-          <div className="w-28" />
+        <div className="flex items-center justify-center sm:justify-between">
+          <div className="hidden sm:block w-28" />
 
-          <div className="flex items-center gap-7">
+          <div className="flex items-center gap-6 sm:gap-7">
             <button
               onClick={toggleShuffle}
               className={shuffle ? 'text-white' : 'text-[#666] hover:text-white transition-colors'}
@@ -240,7 +240,7 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
             </button>
           </div>
 
-          <div className="flex items-center gap-2 w-28 justify-end text-[#8e8e8e]">
+          <div className="hidden sm:flex items-center gap-2 w-28 justify-end text-[#8e8e8e]">
             <button onClick={toggleMute} className="hover:text-white transition-colors">
               {muted || volume === 0 ? <VolumeX size={16} /> : <Volume2 size={16} />}
             </button>

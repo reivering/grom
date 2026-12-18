@@ -1,6 +1,7 @@
 import React, { useCallback, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { openArtistByName } from './api';
+import { BottomNav } from './components/BottomNav';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { ImportModal } from './components/ImportModal';
 import { PlayerBar } from './components/PlayerBar';
@@ -13,6 +14,7 @@ import { PlayerProvider } from './context/PlayerContext';
 import type { AppView } from './types';
 import { DetailView } from './views/DetailView';
 import { HomeView } from './views/HomeView';
+import { LibraryView } from './views/LibraryView';
 import { LyricsView } from './views/LyricsView';
 import { OnboardingView } from './views/OnboardingView';
 import { SearchView } from './views/SearchView';
@@ -138,6 +140,12 @@ const AppShell: React.FC = () => {
                     onNavigate={navigate}
                   />
                 )}
+                {view.kind === 'library' && (
+                  <LibraryView
+                    onNavigate={navigate}
+                    onOpenImportModal={() => setImportOpen(true)}
+                  />
+                )}
                 {(view.kind === 'liked' ||
                   view.kind === 'playlist' ||
                   view.kind === 'album' ||
@@ -156,7 +164,7 @@ const AppShell: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom fixed OLED Player Bar */}
+      {/* Bottom fixed OLED Player Bar (Mini-Player on mobile, full bar on desktop) */}
       <PlayerBar
         queueOpen={queueOpen}
         onToggleQueue={() => setQueueOpen((v) => !v)}
@@ -165,6 +173,9 @@ const AppShell: React.FC = () => {
         onOpenFullscreen={() => setFullscreenOpen(true)}
         onArtistClick={handleArtistClick}
       />
+
+      {/* Mobile Bottom Navigation Bar */}
+      {view.kind !== 'lyrics' && <BottomNav view={view} onNavigate={navigate} />}
 
       {/* Modals & Overlays */}
       <ImportModal

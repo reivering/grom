@@ -39,9 +39,9 @@ export const TrackList: React.FC<TrackListProps> = ({
 
   return (
     <div className="w-full select-none">
-      {/* Minimal table header */}
+      {/* Minimal table header (desktop only) */}
       <div
-        className={`grid items-center gap-4 px-3 pb-2 mb-1 border-b border-white/[0.1] text-[11px] uppercase tracking-wider text-[#777] ${
+        className={`hidden md:grid items-center gap-4 px-3 pb-2 mb-1 border-b border-white/[0.1] text-[11px] uppercase tracking-wider text-[#777] ${
           showAlbum
             ? 'grid-cols-[28px_minmax(0,4fr)_minmax(0,2.2fr)_110px]'
             : 'grid-cols-[28px_minmax(0,1fr)_110px]'
@@ -65,19 +65,26 @@ export const TrackList: React.FC<TrackListProps> = ({
           return (
             <div
               key={`${track.id}-${idx}`}
+              onClick={() => {
+                if (typeof window !== 'undefined' && window.innerWidth < 768) {
+                  if (isCurrent) togglePlay();
+                  else if (singleTrackPlay) playTrack(track);
+                  else playTrack(track, tracks, idx);
+                }
+              }}
               onDoubleClick={() =>
                 singleTrackPlay ? playTrack(track) : playTrack(track, tracks, idx)
               }
-              className={`group relative grid items-center gap-4 px-3 py-2 rounded transition-colors hover:bg-white/[0.06] ${
-                isCurrent ? 'bg-white/[0.04]' : ''
+              className={`group relative flex items-center gap-3 px-2 py-2 md:grid md:gap-4 md:px-3 rounded transition-colors hover:bg-white/[0.06] active:bg-white/[0.08] ${
+                isCurrent ? 'bg-white/[0.05]' : ''
               } ${
                 showAlbum
-                  ? 'grid-cols-[28px_minmax(0,4fr)_minmax(0,2.2fr)_110px]'
-                  : 'grid-cols-[28px_minmax(0,1fr)_110px]'
+                  ? 'md:grid-cols-[28px_minmax(0,4fr)_minmax(0,2.2fr)_110px]'
+                  : 'md:grid-cols-[28px_minmax(0,1fr)_110px]'
               }`}
             >
-              {/* Index / Playing equalizer / Play-Pause button on hover */}
-              <div className="flex items-center justify-end text-[13px] tabular-nums">
+              {/* Index / Playing equalizer / Play-Pause button on hover (desktop only) */}
+              <div className="hidden md:flex items-center justify-end text-[13px] tabular-nums">
                 <span
                   className={`group-hover:hidden flex items-center justify-end ${
                     isCurrent ? 'text-white font-semibold' : 'text-[#777]'
@@ -113,17 +120,17 @@ export const TrackList: React.FC<TrackListProps> = ({
               </div>
 
               {/* Cover + Title + Artist */}
-              <div className="flex items-center gap-3 min-w-0">
+              <div className="flex items-center gap-3 min-w-0 flex-1">
                 {showCover && (
                   <CoverArt
                     src={getTrackCoverUrl(track)}
                     alt={track.title}
-                    className="w-10 h-10 rounded"
+                    className="w-11 h-11 md:w-10 md:h-10 rounded shrink-0"
                   />
                 )}
-                <div className="min-w-0">
+                <div className="min-w-0 flex-1">
                   <div
-                    className={`text-[13px] truncate ${
+                    className={`text-[14px] md:text-[13px] truncate ${
                       isCurrent ? 'text-white font-semibold' : 'text-white font-medium'
                     }`}
                   >
@@ -135,39 +142,48 @@ export const TrackList: React.FC<TrackListProps> = ({
                 </div>
               </div>
 
-              {/* Album */}
+              {/* Album (desktop only) */}
               {showAlbum && (
-                <div className="text-[12px] text-[#8e8e8e] truncate">
+                <div className="hidden md:block text-[12px] text-[#8e8e8e] truncate">
                   {track.album || '—'}
                 </div>
               )}
 
               {/* Actions + Duration */}
-              <div className="flex items-center justify-end gap-2">
+              <div className="flex items-center justify-end gap-1.5 md:gap-2 shrink-0">
                 <button
-                  onClick={() => toggleLike(track)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleLike(track);
+                  }}
                   title={liked ? 'Unlike' : 'Like'}
-                  className={`p-1 transition-opacity ${
+                  className={`p-1.5 md:p-1 transition-opacity ${
                     liked
                       ? 'text-white opacity-100'
-                      : 'text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100'
+                      : 'text-[#8e8e8e] hover:text-white md:opacity-0 md:group-hover:opacity-100'
                   }`}
                 >
-                  <Heart size={14} fill={liked ? 'currentColor' : 'none'} />
+                  <Heart size={15} className="md:w-3.5 md:h-3.5" fill={liked ? 'currentColor' : 'none'} />
                 </button>
 
                 <button
-                  onClick={() => enqueue(track)}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    enqueue(track);
+                  }}
                   title="Add to queue"
-                  className="p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                  className="hidden md:inline-flex p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
                 >
                   <ListPlus size={14} />
                 </button>
 
                 {library.playlists.length > 0 && (
-                  <div className="relative">
+                  <div className="hidden md:block relative">
                     <button
-                      onClick={() => setMenuTrackId(menuOpen ? null : `${track.id}-${idx}`)}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        setMenuTrackId(menuOpen ? null : `${track.id}-${idx}`);
+                      }}
                       title="Add to playlist"
                       className="p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
                     >
@@ -181,7 +197,8 @@ export const TrackList: React.FC<TrackListProps> = ({
                         {library.playlists.map((pl) => (
                           <button
                             key={pl.id}
-                            onClick={async () => {
+                            onClick={async (e) => {
+                              e.stopPropagation();
                               setMenuTrackId(null);
                               await addTrackToPlaylist(pl.id, track);
                             }}
@@ -197,15 +214,18 @@ export const TrackList: React.FC<TrackListProps> = ({
 
                 {onRemoveTrack && (
                   <button
-                    onClick={() => onRemoveTrack(track.id)}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onRemoveTrack(track.id);
+                    }}
                     title="Remove from playlist"
-                    className="p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                    className="hidden md:inline-flex p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
                   >
                     <Trash2 size={13} />
                   </button>
                 )}
 
-                <span className="text-[12px] text-[#777] tabular-nums w-10 text-right">
+                <span className="hidden md:inline text-[12px] text-[#777] tabular-nums w-10 text-right">
                   {formatTime(track.duration_sec)}
                 </span>
               </div>

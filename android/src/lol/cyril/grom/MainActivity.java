@@ -4,10 +4,13 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.res.AssetManager;
 import android.graphics.Color;
+import android.graphics.Insets;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.view.View;
 import android.view.Window;
+import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
 import android.webkit.WebChromeClient;
@@ -16,6 +19,7 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 
 import java.io.IOException;
 import java.io.InputStream;
@@ -36,6 +40,7 @@ public class MainActivity extends Activity {
         window.setNavigationBarColor(Color.BLACK);
         window.getDecorView().setBackgroundColor(Color.BLACK);
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            window.setDecorFitsSystemWindows(false);
             WindowInsetsController ctrl = window.getInsetsController();
             if (ctrl != null) {
                 ctrl.setSystemBarsAppearance(0, WindowInsetsController.APPEARANCE_LIGHT_STATUS_BARS);
@@ -43,8 +48,25 @@ public class MainActivity extends Activity {
             }
         }
 
+        // Pure black root container that absorbs system bar & cutout insets so WebView never overlaps status/nav bars
+        FrameLayout root = new FrameLayout(this);
+        root.setBackgroundColor(Color.BLACK);
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            root.setOnApplyWindowInsetsListener((View v, WindowInsets windowInsets) -> {
+                Insets bars = windowInsets.getInsets(
+                        WindowInsets.Type.systemBars() | WindowInsets.Type.displayCutout() | WindowInsets.Type.ime()
+                );
+                v.setPadding(bars.left, bars.top, bars.right, bars.bottom);
+                return WindowInsets.CONSUMED;
+            });
+        } else {
+            root.setFitsSystemWindows(true);
+        }
+
         webView = new WebView(this);
         webView.setBackgroundColor(Color.BLACK);
+        webView.setOverScrollMode(View.OVER_SCROLL_NEVER);
         WebSettings settings = webView.getSettings();
         settings.setJavaScriptEnabled(true);
         settings.setDomStorageEnabled(true);
@@ -78,7 +100,11 @@ public class MainActivity extends Activity {
             }
         });
 
-        setContentView(webView);
+        root.addView(webView, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+        setContentView(root);
         webView.loadUrl("https://" + APP_HOST + "/index.html");
     }
 
@@ -95,7 +121,6 @@ public class MainActivity extends Activity {
             headers.put("Cache-Control", assetPath.endsWith(".html") ? "no-cache" : "public, max-age=86400");
             return new WebResourceResponse(mime, "UTF-8", 200, "OK", headers, stream);
         } catch (IOException e) {
-            // SPA fallback to index.html for extensionless routes
             if (!assetPath.contains(".")) {
                 try {
                     InputStream fallback = assets.open("www/index.html");

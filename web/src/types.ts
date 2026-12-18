@@ -136,6 +136,7 @@ export interface DiscoveryResponse {
 export type AppView =
   | { kind: 'home' }
   | { kind: 'search'; initialQuery?: string }
+  | { kind: 'library' }
   | { kind: 'liked' }
   | { kind: 'playlist'; id: string }
   | { kind: 'album'; id: string; source?: string }
