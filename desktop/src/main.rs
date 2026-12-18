@@ -1,3 +1,5 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
 use include_dir::{Dir, include_dir};
 use std::borrow::Cow;
 use tao::{
