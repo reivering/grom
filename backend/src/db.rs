@@ -1,0 +1,1029 @@
+use std::{
+    path::Path,
+    sync::{Arc, Mutex},
+    time::{SystemTime, UNIX_EPOCH},
+};
+
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+
+use crate::{error::AppError, models::Track};
+
+#[derive(Clone)]
+pub struct Database {
+    conn: Arc<Mutex<Connection>>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct UserSettings {
+    pub display_name: String,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AuthUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub onboarding_completed: bool,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlaylistSummary {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub description: Option<String>,
+    pub cover_url: Option<String>,
+    pub source: String,
+    pub external_url: Option<String>,
+    pub pinned: bool,
+    pub track_count: usize,
+    pub created_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct PlaylistDetail {
+    pub id: String,
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub description: Option<String>,
+    pub cover_url: Option<String>,
+    pub source: String,
+    pub external_url: Option<String>,
+    pub pinned: bool,
+    pub created_at: i64,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedAlbum {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover_url: Option<String>,
+    pub source: String,
+    pub external_url: Option<String>,
+    pub track_count: usize,
+    pub saved_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct SavedArtist {
+    pub id: String,
+    pub name: String,
+    pub image_url: Option<String>,
+    pub source: String,
+    pub saved_at: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct LibrarySnapshot {
+    pub settings: UserSettings,
+    pub liked_tracks: Vec<Track>,
+    pub playlists: Vec<PlaylistSummary>,
+    pub saved_albums: Vec<SavedAlbum>,
+    pub saved_artists: Vec<SavedArtist>,
+    pub recently_played: Vec<Track>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct CreatePlaylistInput {
+    pub title: String,
+    pub subtitle: Option<String>,
+    pub description: Option<String>,
+    pub cover_url: Option<String>,
+    pub source: Option<String>,
+    pub external_url: Option<String>,
+    pub tracks: Option<Vec<Track>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SaveAlbumInput {
+    pub id: String,
+    pub title: String,
+    pub artist: String,
+    pub cover_url: Option<String>,
+    pub source: Option<String>,
+    pub external_url: Option<String>,
+    pub tracks: Option<Vec<Track>>,
+}
+
+#[derive(Clone, Debug, Deserialize)]
+pub struct SaveArtistInput {
+    pub id: String,
+    pub name: String,
+    pub image_url: Option<String>,
+    pub source: Option<String>,
+}
+
+fn now_ts() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+fn db_err(e: impl std::fmt::Display) -> AppError {
+    AppError::Internal(format!("Database error: {e}"))
+}
+
+impl Database {
+    pub fn open(path: &str) -> Result<Self, AppError> {
+        if let Some(parent) = Path::new(path).parent()
+            && !parent.as_os_str().is_empty()
+        {
+            std::fs::create_dir_all(parent).map_err(db_err)?;
+        }
+
+        let conn = Connection::open(path).map_err(db_err)?;
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+
+            CREATE TABLE IF NOT EXISTS settings (
+                key TEXT PRIMARY KEY,
+                value TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS liked_tracks (
+                track_id TEXT PRIMARY KEY,
+                track_json TEXT NOT NULL,
+                liked_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlists (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                subtitle TEXT,
+                description TEXT,
+                cover_url TEXT,
+                source TEXT NOT NULL DEFAULT 'local',
+                external_url TEXT,
+                pinned INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS playlist_tracks (
+                playlist_id TEXT NOT NULL,
+                position INTEGER NOT NULL,
+                track_id TEXT NOT NULL,
+                track_json TEXT NOT NULL,
+                PRIMARY KEY (playlist_id, position),
+                FOREIGN KEY (playlist_id) REFERENCES playlists(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS saved_albums (
+                id TEXT PRIMARY KEY,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                cover_url TEXT,
+                source TEXT NOT NULL DEFAULT 'deezer',
+                external_url TEXT,
+                tracks_json TEXT NOT NULL DEFAULT '[]',
+                saved_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS saved_artists (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                image_url TEXT,
+                source TEXT NOT NULL DEFAULT 'deezer',
+                saved_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS play_history (
+                id INTEGER PRIMARY KEY AUTOINCREMENT,
+                track_id TEXT NOT NULL,
+                track_json TEXT NOT NULL,
+                played_at INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_play_history_played_at ON play_history(played_at DESC);
+
+            CREATE TABLE IF NOT EXISTS artwork_cache (
+                track_key TEXT PRIMARY KEY,
+                cover_url TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id TEXT PRIMARY KEY,
+                name TEXT NOT NULL,
+                email TEXT NOT NULL UNIQUE,
+                password_hash TEXT NOT NULL,
+                onboarding_completed INTEGER NOT NULL DEFAULT 0,
+                created_at INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS sessions (
+                token TEXT PRIMARY KEY,
+                user_id TEXT NOT NULL,
+                created_at INTEGER NOT NULL,
+                expires_at INTEGER NOT NULL,
+                FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
+            );
+
+            CREATE TABLE IF NOT EXISTS user_liked_tracks (
+                user_id TEXT NOT NULL,
+                track_id TEXT NOT NULL,
+                track_json TEXT NOT NULL,
+                liked_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, track_id)
+            );
+            ",
+        )
+        .map_err(db_err)?;
+
+        // Idempotent migrations for existing single-user grom.db
+        for alter in [
+            "ALTER TABLE playlists ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'",
+            "ALTER TABLE saved_albums ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'",
+            "ALTER TABLE saved_artists ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'",
+            "ALTER TABLE play_history ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'",
+        ] {
+            let _ = conn.execute(alter, []);
+        }
+
+        // Migrate any existing rows from legacy liked_tracks into user_liked_tracks once
+        let _ = conn.execute(
+            "INSERT OR IGNORE INTO user_liked_tracks (user_id, track_id, track_json, liked_at)
+             SELECT 'default', track_id, track_json, liked_at FROM liked_tracks",
+            [],
+        );
+
+        Ok(Self {
+            conn: Arc::new(Mutex::new(conn)),
+        })
+    }
+
+    pub fn has_users(&self) -> Result<bool, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .map_err(db_err)?;
+        Ok(count > 0)
+    }
+
+    pub fn create_user(
+        &self,
+        name: &str,
+        email: &str,
+        password_hash: &str,
+    ) -> Result<AuthUser, AppError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let existing_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .map_err(db_err)?;
+
+        let id = Uuid::new_v4().to_string();
+        let created_at = now_ts();
+        let norm_email = email.trim().to_lowercase();
+        let clean_name = name.trim().to_string();
+
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO users (id, name, email, password_hash, onboarding_completed, created_at)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5)",
+            params![id, clean_name, norm_email, password_hash, created_at],
+        )
+        .map_err(|e| {
+            let s = e.to_string();
+            if s.contains("UNIQUE") {
+                AppError::BadRequest("An account with that email already exists".into())
+            } else {
+                db_err(e)
+            }
+        })?;
+
+        // First registered user claims any pre-existing default library data seamlessly
+        if existing_count == 0 {
+            let _ = tx.execute(
+                "UPDATE user_liked_tracks SET user_id = ?1 WHERE user_id = 'default'",
+                params![id],
+            );
+            let _ = tx.execute(
+                "UPDATE playlists SET user_id = ?1 WHERE user_id = 'default'",
+                params![id],
+            );
+            let _ = tx.execute(
+                "UPDATE saved_albums SET user_id = ?1 WHERE user_id = 'default'",
+                params![id],
+            );
+            let _ = tx.execute(
+                "UPDATE saved_artists SET user_id = ?1 WHERE user_id = 'default'",
+                params![id],
+            );
+            let _ = tx.execute(
+                "UPDATE play_history SET user_id = ?1 WHERE user_id = 'default'",
+                params![id],
+            );
+        }
+        tx.commit().map_err(db_err)?;
+
+        Ok(AuthUser {
+            id,
+            name: clean_name,
+            email: norm_email,
+            onboarding_completed: false,
+            created_at,
+        })
+    }
+
+    pub fn get_user_with_hash_by_email(
+        &self,
+        email: &str,
+    ) -> Result<Option<(AuthUser, String)>, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let norm_email = email.trim().to_lowercase();
+        conn.query_row(
+            "SELECT id, name, email, onboarding_completed, created_at, password_hash
+             FROM users WHERE email = ?1",
+            params![norm_email],
+            |row| {
+                Ok((
+                    AuthUser {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        email: row.get(2)?,
+                        onboarding_completed: row.get::<_, i64>(3)? != 0,
+                        created_at: row.get(4)?,
+                    },
+                    row.get::<_, String>(5)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn create_session(&self, user_id: &str) -> Result<String, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let now = now_ts();
+        let expires = now + 30 * 24 * 60 * 60; // 30 days
+        conn.execute(
+            "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
+            params![token, user_id, now, expires],
+        )
+        .map_err(db_err)?;
+        Ok(token)
+    }
+
+    pub fn get_user_by_token(&self, token: &str) -> Result<Option<AuthUser>, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let now = now_ts();
+        conn.query_row(
+            "SELECT u.id, u.name, u.email, u.onboarding_completed, u.created_at
+             FROM sessions s
+             JOIN users u ON u.id = s.user_id
+             WHERE s.token = ?1 AND s.expires_at > ?2",
+            params![token, now],
+            |row| {
+                Ok(AuthUser {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    email: row.get(2)?,
+                    onboarding_completed: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn delete_session(&self, token: &str) -> Result<(), AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute("DELETE FROM sessions WHERE token = ?1", params![token])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn complete_onboarding(&self, user_id: &str) -> Result<(), AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute(
+            "UPDATE users SET onboarding_completed = 1 WHERE id = ?1",
+            params![user_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_cached_artwork(&self, key: &str) -> Result<Option<String>, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.query_row(
+            "SELECT cover_url FROM artwork_cache WHERE track_key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn save_cached_artwork(&self, key: &str, cover_url: &str) -> Result<(), AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute(
+            "INSERT INTO artwork_cache (track_key, cover_url) VALUES (?1, ?2)
+             ON CONFLICT(track_key) DO UPDATE SET cover_url = excluded.cover_url",
+            params![key, cover_url],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn get_snapshot(&self, user_id: &str) -> Result<LibrarySnapshot, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+
+        let display_name: String = conn
+            .query_row(
+                "SELECT name FROM users WHERE id = ?1",
+                params![user_id],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(db_err)?
+            .or_else(|| {
+                conn.query_row(
+                    "SELECT value FROM settings WHERE key = 'display_name'",
+                    [],
+                    |row| row.get(0),
+                )
+                .optional()
+                .ok()
+                .flatten()
+            })
+            .unwrap_or_else(|| "Cyril".to_string());
+
+        let mut stmt = conn
+            .prepare("SELECT track_json FROM user_liked_tracks WHERE user_id = ?1 ORDER BY liked_at DESC")
+            .map_err(db_err)?;
+        let liked_tracks: Vec<Track> = stmt
+            .query_map(params![user_id], |row| row.get::<_, String>(0))
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .filter_map(|json| serde_json::from_str::<Track>(&json).ok())
+            .collect();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT p.id, p.title, p.subtitle, p.description, p.cover_url, p.source, p.external_url, p.pinned, p.created_at,
+                        (SELECT COUNT(*) FROM playlist_tracks pt WHERE pt.playlist_id = p.id) AS track_count
+                 FROM playlists p
+                 WHERE p.user_id = ?1
+                 ORDER BY p.pinned DESC, p.created_at DESC",
+            )
+            .map_err(db_err)?;
+        let playlists: Vec<PlaylistSummary> = stmt
+            .query_map(params![user_id], |row| {
+                Ok(PlaylistSummary {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    subtitle: row.get(2)?,
+                    description: row.get(3)?,
+                    cover_url: row.get(4)?,
+                    source: row.get(5)?,
+                    external_url: row.get(6)?,
+                    pinned: row.get::<_, i64>(7)? != 0,
+                    created_at: row.get(8)?,
+                    track_count: row.get::<_, i64>(9)? as usize,
+                })
+            })
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, title, artist, cover_url, source, external_url, tracks_json, saved_at
+                 FROM saved_albums
+                 WHERE user_id = ?1
+                 ORDER BY saved_at DESC",
+            )
+            .map_err(db_err)?;
+        let saved_albums: Vec<SavedAlbum> = stmt
+            .query_map(params![user_id], |row| {
+                let tracks_json: String = row.get(6)?;
+                let track_count = serde_json::from_str::<Vec<Track>>(&tracks_json)
+                    .map(|v| v.len())
+                    .unwrap_or(0);
+                Ok(SavedAlbum {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    artist: row.get(2)?,
+                    cover_url: row.get(3)?,
+                    source: row.get(4)?,
+                    external_url: row.get(5)?,
+                    track_count,
+                    saved_at: row.get(7)?,
+                })
+            })
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, image_url, source, saved_at
+                 FROM saved_artists
+                 WHERE user_id = ?1
+                 ORDER BY saved_at DESC",
+            )
+            .map_err(db_err)?;
+        let saved_artists: Vec<SavedArtist> = stmt
+            .query_map(params![user_id], |row| {
+                Ok(SavedArtist {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    image_url: row.get(2)?,
+                    source: row.get(3)?,
+                    saved_at: row.get(4)?,
+                })
+            })
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .collect();
+
+        let mut stmt = conn
+            .prepare(
+                "SELECT track_id, track_json FROM play_history WHERE user_id = ?1 ORDER BY played_at DESC, id DESC LIMIT 120",
+            )
+            .map_err(db_err)?;
+        let mut seen = std::collections::HashSet::new();
+        let mut recently_played = Vec::new();
+        let rows = stmt
+            .query_map(params![user_id], |row| {
+                Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+            })
+            .map_err(db_err)?;
+        for row in rows.flatten() {
+            if seen.insert(row.0)
+                && let Ok(track) = serde_json::from_str::<Track>(&row.1)
+            {
+                recently_played.push(track);
+                if recently_played.len() >= 24 {
+                    break;
+                }
+            }
+        }
+
+        Ok(LibrarySnapshot {
+            settings: UserSettings { display_name },
+            liked_tracks,
+            playlists,
+            saved_albums,
+            saved_artists,
+            recently_played,
+        })
+    }
+
+    pub fn update_display_name(&self, user_id: &str, display_name: &str) -> Result<UserSettings, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let trimmed = display_name.trim();
+        let _ = conn.execute(
+            "UPDATE users SET name = ?1 WHERE id = ?2",
+            params![trimmed, user_id],
+        );
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('display_name', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![trimmed],
+        )
+        .map_err(db_err)?;
+        Ok(UserSettings {
+            display_name: trimmed.to_string(),
+        })
+    }
+
+    pub fn like_track(&self, user_id: &str, track: &Track) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let json = serde_json::to_string(track).map_err(db_err)?;
+        conn.execute(
+            "INSERT INTO user_liked_tracks (user_id, track_id, track_json, liked_at) VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(user_id, track_id) DO UPDATE SET track_json = excluded.track_json, liked_at = excluded.liked_at",
+            params![user_id, track.id, json, now_ts()],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn like_tracks_bulk(&self, user_id: &str, items: &[(Track, Option<i64>)]) -> Result<usize, AppError> {
+        let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let base_ts = now_ts();
+        let total = items.len();
+        for (idx, (track, added_ts)) in items.iter().enumerate() {
+            let json = serde_json::to_string(track).map_err(db_err)?;
+            let ts = added_ts.unwrap_or(base_ts - idx as i64);
+            tx.execute(
+                "INSERT INTO user_liked_tracks (user_id, track_id, track_json, liked_at) VALUES (?1, ?2, ?3, ?4)
+                 ON CONFLICT(user_id, track_id) DO UPDATE SET track_json = excluded.track_json, liked_at = excluded.liked_at",
+                params![user_id, track.id, json, ts],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+        Ok(total)
+    }
+
+    pub fn unlike_track(&self, user_id: &str, track_id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute(
+            "DELETE FROM user_liked_tracks WHERE user_id = ?1 AND track_id = ?2",
+            params![user_id, track_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn create_playlist(&self, user_id: &str, input: CreatePlaylistInput) -> Result<PlaylistDetail, AppError> {
+        let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let id = Uuid::new_v4().to_string();
+        let created_at = now_ts();
+        let tracks = input.tracks.unwrap_or_default();
+        let cover_url = input
+            .cover_url
+            .filter(|s| !s.trim().is_empty())
+            .or_else(|| tracks.first().and_then(|t| t.cover_url.clone()));
+        let source = input.source.unwrap_or_else(|| "local".to_string());
+        let title = input.title.trim().to_string();
+        if title.is_empty() {
+            return Err(AppError::BadRequest("Playlist title cannot be empty".into()));
+        }
+
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute(
+            "INSERT INTO playlists (id, user_id, title, subtitle, description, cover_url, source, external_url, pinned, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, 0, ?9)",
+            params![
+                id,
+                user_id,
+                title,
+                input.subtitle,
+                input.description,
+                cover_url,
+                source,
+                input.external_url,
+                created_at
+            ],
+        )
+        .map_err(db_err)?;
+
+        for (idx, track) in tracks.iter().enumerate() {
+            let json = serde_json::to_string(track).map_err(db_err)?;
+            tx.execute(
+                "INSERT INTO playlist_tracks (playlist_id, position, track_id, track_json) VALUES (?1, ?2, ?3, ?4)",
+                params![id, idx as i64, track.id, json],
+            )
+            .map_err(db_err)?;
+        }
+        tx.commit().map_err(db_err)?;
+
+        Ok(PlaylistDetail {
+            id,
+            title,
+            subtitle: input.subtitle,
+            description: input.description,
+            cover_url,
+            source,
+            external_url: input.external_url,
+            pinned: false,
+            created_at,
+            tracks,
+        })
+    }
+
+    pub fn get_playlist(&self, id: &str) -> Result<PlaylistDetail, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let row = conn
+            .query_row(
+                "SELECT id, title, subtitle, description, cover_url, source, external_url, pinned, created_at
+                 FROM playlists WHERE id = ?1",
+                params![id],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, Option<String>>(2)?,
+                        row.get::<_, Option<String>>(3)?,
+                        row.get::<_, Option<String>>(4)?,
+                        row.get::<_, String>(5)?,
+                        row.get::<_, Option<String>>(6)?,
+                        row.get::<_, i64>(7)? != 0,
+                        row.get::<_, i64>(8)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+
+        let mut stmt = conn
+            .prepare("SELECT track_json FROM playlist_tracks WHERE playlist_id = ?1 ORDER BY position ASC")
+            .map_err(db_err)?;
+        let tracks: Vec<Track> = stmt
+            .query_map(params![id], |r| r.get::<_, String>(0))
+            .map_err(db_err)?
+            .filter_map(|r| r.ok())
+            .filter_map(|j| serde_json::from_str::<Track>(&j).ok())
+            .collect();
+
+        Ok(PlaylistDetail {
+            id: row.0,
+            title: row.1,
+            subtitle: row.2,
+            description: row.3,
+            cover_url: row.4,
+            source: row.5,
+            external_url: row.6,
+            pinned: row.7,
+            created_at: row.8,
+            tracks,
+        })
+    }
+
+    pub fn delete_playlist(&self, id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute("DELETE FROM playlists WHERE id = ?1", params![id])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn toggle_pin_playlist(&self, id: &str) -> Result<bool, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let current: i64 = conn
+            .query_row("SELECT pinned FROM playlists WHERE id = ?1", params![id], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
+        let next = if current == 0 { 1 } else { 0 };
+        conn.execute("UPDATE playlists SET pinned = ?1 WHERE id = ?2", params![next, id])
+            .map_err(db_err)?;
+        Ok(next != 0)
+    }
+
+    pub fn add_track_to_playlist(&self, playlist_id: &str, track: &Track) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let exists: bool = conn
+            .query_row("SELECT 1 FROM playlists WHERE id = ?1", params![playlist_id], |_| Ok(true))
+            .optional()
+            .map_err(db_err)?
+            .unwrap_or(false);
+        if !exists {
+            return Err(AppError::NotFound("Playlist not found".into()));
+        }
+
+        let max_pos: i64 = conn
+            .query_row(
+                "SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlist_id = ?1",
+                params![playlist_id],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+
+        let json = serde_json::to_string(track).map_err(db_err)?;
+        conn.execute(
+            "INSERT INTO playlist_tracks (playlist_id, position, track_id, track_json) VALUES (?1, ?2, ?3, ?4)",
+            params![playlist_id, max_pos + 1, track.id, json],
+        )
+        .map_err(db_err)?;
+
+        if let Some(cover) = &track.cover_url {
+            conn.execute(
+                "UPDATE playlists SET cover_url = ?1 WHERE id = ?2 AND (cover_url IS NULL OR cover_url = '')",
+                params![cover, playlist_id],
+            )
+            .map_err(db_err)?;
+        }
+
+        Ok(())
+    }
+
+    pub fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute(
+            "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
+            params![playlist_id, track_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn save_album(&self, user_id: &str, input: SaveAlbumInput) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tracks_json = serde_json::to_string(&input.tracks.unwrap_or_default()).map_err(db_err)?;
+        let source = input.source.unwrap_or_else(|| "deezer".to_string());
+        conn.execute(
+            "INSERT INTO saved_albums (id, user_id, title, artist, cover_url, source, external_url, tracks_json, saved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
+             ON CONFLICT(id) DO UPDATE SET
+               user_id = excluded.user_id,
+               title = excluded.title,
+               artist = excluded.artist,
+               cover_url = excluded.cover_url,
+               tracks_json = excluded.tracks_json,
+               saved_at = excluded.saved_at",
+            params![
+                input.id,
+                user_id,
+                input.title,
+                input.artist,
+                input.cover_url,
+                source,
+                input.external_url,
+                tracks_json,
+                now_ts()
+            ],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn remove_album(&self, user_id: &str, id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute("DELETE FROM saved_albums WHERE user_id = ?1 AND id = ?2", params![user_id, id])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn save_artist(&self, user_id: &str, input: SaveArtistInput) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let source = input.source.unwrap_or_else(|| "deezer".to_string());
+        conn.execute(
+            "INSERT INTO saved_artists (id, user_id, name, image_url, source, saved_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+             ON CONFLICT(id) DO UPDATE SET
+               user_id = excluded.user_id,
+               name = excluded.name,
+               image_url = excluded.image_url,
+               saved_at = excluded.saved_at",
+            params![input.id, user_id, input.name, input.image_url, source, now_ts()],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn remove_artist(&self, user_id: &str, id: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute("DELETE FROM saved_artists WHERE user_id = ?1 AND id = ?2", params![user_id, id])
+            .map_err(db_err)?;
+        Ok(())
+    }
+
+    pub fn record_play(&self, user_id: &str, track: &Track) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let json = serde_json::to_string(track).map_err(db_err)?;
+        conn.execute(
+            "INSERT INTO play_history (user_id, track_id, track_json, played_at) VALUES (?1, ?2, ?3, ?4)",
+            params![user_id, track.id, json, now_ts()],
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "DELETE FROM play_history WHERE user_id = ?1 AND id NOT IN (SELECT id FROM play_history WHERE user_id = ?1 ORDER BY id DESC LIMIT 500)",
+            params![user_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Computes the user's weighted artist affinity & known track set from plays, likes, playlists, and followed artists.
+    pub fn compute_taste_profile(&self, user_id: &str) -> Result<TasteProfile, AppError> {
+        use std::collections::{HashMap, HashSet};
+
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+
+        let mut scores: HashMap<String, (String, f64)> = HashMap::new();
+        let mut known_titles: HashSet<String> = HashSet::new();
+        let mut add_artist = |raw: &str, weight: f64| {
+            for part in raw.split([',', '&', ';']) {
+                let name = part.trim();
+                if name.len() < 2 {
+                    continue;
+                }
+                let key = name.to_lowercase();
+                let entry = scores.entry(key).or_insert_with(|| (name.to_string(), 0.0));
+                entry.1 += weight;
+            }
+        };
+
+        // 1. Recent play history (strongest recency signal)
+        {
+            let mut stmt = conn
+                .prepare("SELECT track_json FROM play_history WHERE user_id = ?1 ORDER BY id DESC LIMIT 120")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![user_id], |row| row.get::<_, String>(0))
+                .map_err(db_err)?;
+            for (i, raw) in rows.flatten().enumerate() {
+                if let Ok(t) = serde_json::from_str::<Track>(&raw) {
+                    let recency = if i < 20 { 3.5 } else { 1.8 };
+                    add_artist(&t.artist, recency);
+                    known_titles.insert(format!(
+                        "{}::{}",
+                        t.artist.to_lowercase(),
+                        t.title.to_lowercase()
+                    ));
+                }
+            }
+        }
+
+        // 2. Liked tracks
+        {
+            let mut stmt = conn
+                .prepare("SELECT track_json FROM user_liked_tracks WHERE user_id = ?1 ORDER BY liked_at DESC LIMIT 600")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![user_id], |row| row.get::<_, String>(0))
+                .map_err(db_err)?;
+            for raw in rows.flatten() {
+                if let Ok(t) = serde_json::from_str::<Track>(&raw) {
+                    add_artist(&t.artist, 1.5);
+                    known_titles.insert(format!(
+                        "{}::{}",
+                        t.artist.to_lowercase(),
+                        t.title.to_lowercase()
+                    ));
+                }
+            }
+        }
+
+        // 3. Saved / followed artists
+        {
+            let mut stmt = conn
+                .prepare("SELECT name FROM saved_artists WHERE user_id = ?1")
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![user_id], |row| row.get::<_, String>(0))
+                .map_err(db_err)?;
+            for name in rows.flatten() {
+                add_artist(&name, 4.5);
+            }
+        }
+
+        // 4. Playlist tracks
+        {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT pt.track_json FROM playlist_tracks pt
+                     JOIN playlists p ON p.id = pt.playlist_id
+                     WHERE p.user_id = ?1 LIMIT 400",
+                )
+                .map_err(db_err)?;
+            let rows = stmt
+                .query_map(params![user_id], |row| row.get::<_, String>(0))
+                .map_err(db_err)?;
+            for raw in rows.flatten() {
+                if let Ok(t) = serde_json::from_str::<Track>(&raw) {
+                    add_artist(&t.artist, 1.0);
+                }
+            }
+        }
+
+        let mut ranked: Vec<(String, f64)> = scores.into_values().collect();
+        ranked.sort_by(|a, b| b.1.partial_cmp(&a.1).unwrap_or(std::cmp::Ordering::Equal));
+
+        let top_artists: Vec<String> = ranked.into_iter().take(24).map(|(n, _)| n).collect();
+
+        Ok(TasteProfile {
+            top_artists,
+            known_titles,
+        })
+    }
+}
+
+#[derive(Clone, Debug)]
+pub struct TasteProfile {
+    pub top_artists: Vec<String>,
+    pub known_titles: std::collections::HashSet<String>,
+}

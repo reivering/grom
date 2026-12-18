@@ -1,0 +1,166 @@
+@import "tailwindcss";
+
+@layer base {
+  :root {
+    color-scheme: dark;
+    --bg: #000000;
+    --surface-hover: rgba(255, 255, 255, 0.06);
+    --surface-active: rgba(255, 255, 255, 0.1);
+    --hairline: rgba(255, 255, 255, 0.12);
+    --text-primary: #ffffff;
+    --text-secondary: #8e8e8e;
+    --text-muted: #5a5a5a;
+  }
+
+  * {
+    box-sizing: border-box;
+  }
+
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: #000000;
+    color: #ffffff;
+    font-family: "Inter", -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+    overflow: hidden;
+    -webkit-font-smoothing: antialiased;
+    -moz-osx-font-smoothing: grayscale;
+  }
+}
+
+/* Minimal dark scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(255, 255, 255, 0.14);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(255, 255, 255, 0.28);
+}
+
+/* Sleek monochrome range slider matching the screenshot */
+input[type="range"].oled-slider {
+  -webkit-appearance: none;
+  appearance: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+input[type="range"].oled-slider:focus {
+  outline: none;
+}
+
+input[type="range"].oled-slider::-webkit-slider-runnable-track {
+  height: 3px;
+  border-radius: 9999px;
+}
+
+input[type="range"].oled-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  height: 10px;
+  width: 10px;
+  border-radius: 9999px;
+  background: #ffffff;
+  margin-top: -3.5px;
+  opacity: 0;
+  transition: opacity 120ms ease, transform 120ms ease;
+}
+
+input[type="range"].oled-slider:hover::-webkit-slider-thumb,
+input[type="range"].oled-slider:active::-webkit-slider-thumb {
+  opacity: 1;
+}
+
+input[type="range"].oled-slider::-moz-range-track {
+  height: 3px;
+  border-radius: 9999px;
+}
+
+input[type="range"].oled-slider::-moz-range-thumb {
+  height: 10px;
+  width: 10px;
+  border: none;
+  border-radius: 9999px;
+  background: #ffffff;
+  opacity: 0;
+  transition: opacity 120ms ease;
+}
+
+input[type="range"].oled-slider:hover::-moz-range-thumb,
+input[type="range"].oled-slider:active::-moz-range-thumb {
+  opacity: 1;
+}
+
+.no-scrollbar {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+
+.lyrics-fade-mask {
+  -webkit-mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 10%,
+    black 78%,
+    transparent 100%
+  );
+  mask-image: linear-gradient(
+    to bottom,
+    transparent 0%,
+    black 10%,
+    black 78%,
+    transparent 100%
+  );
+}
+
+@keyframes grom-eq-bar {
+  0%, 100% {
+    transform: scaleY(0.28);
+  }
+  50% {
+    transform: scaleY(1);
+  }
+}
+
+.grom-eq {
+  display: inline-flex;
+  align-items: flex-end;
+  gap: 2px;
+  height: 12px;
+}
+
+.grom-eq span {
+  width: 2.5px;
+  height: 100%;
+  border-radius: 1px;
+  background-color: #ffffff;
+  transform-origin: bottom;
+  animation: grom-eq-bar 0.85s ease-in-out infinite;
+}
+
+.grom-eq span:nth-child(2) {
+  animation-delay: 0.22s;
+  animation-duration: 0.7s;
+}
+
+.grom-eq span:nth-child(3) {
+  animation-delay: 0.42s;
+  animation-duration: 0.95s;
+}

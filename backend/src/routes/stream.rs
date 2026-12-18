@@ -1,0 +1,367 @@
+use axum::{
+    Json,
+    body::Body,
+    extract::{Query, State},
+    http::{HeaderMap, HeaderValue, StatusCode, header},
+    response::Response,
+};
+use futures_util::TryStreamExt;
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use std::{
+    sync::OnceLock,
+    time::{Duration, Instant},
+};
+use url::Url;
+
+use crate::{
+    AppState,
+    error::AppError,
+    providers::innertube::{DirectAudioStream, VISIONOS_USER_AGENT},
+};
+
+#[derive(Clone, Debug)]
+pub struct CachedStream {
+    pub stream: DirectAudioStream,
+    pub expires_at: Instant,
+}
+
+#[derive(Deserialize)]
+pub struct StreamParams {
+    pub id: Option<String>,
+    pub title: String,
+    pub artist: Option<String>,
+    pub duration: Option<u64>,
+    pub youtube_id: Option<String>,
+}
+
+#[derive(Serialize)]
+pub struct PreResolveResponse {
+    pub cache_key: String,
+    pub cached: bool,
+    pub content_type: String,
+    pub duration_sec: Option<u64>,
+}
+
+impl StreamParams {
+    fn cache_key(&self) -> String {
+        let artist = self.artist.as_deref().unwrap_or("");
+        self.id
+            .clone()
+            .filter(|s| !s.is_empty())
+            .or_else(|| self.youtube_id.as_ref().map(|y| format!("yt:{y}")))
+            .unwrap_or_else(|| format!("q:{}:{}", artist.to_lowercase(), self.title.to_lowercase()))
+    }
+}
+
+async fn resolve_direct(
+    state: &AppState,
+    params: &StreamParams,
+    force_refresh: bool,
+) -> Result<(DirectAudioStream, bool), AppError> {
+    let key = params.cache_key();
+
+    if !force_refresh {
+        let cache = state.stream_cache.read().await;
+        if let Some(entry) = cache.get(&key)
+            && entry.expires_at > Instant::now()
+        {
+            return Ok((entry.stream.clone(), true));
+        }
+    }
+
+    let direct = if let Some(yt_id) = params.youtube_id.as_ref().filter(|s| !s.is_empty()) {
+        state.innertube.get_direct_audio(yt_id).await?
+    } else {
+        let artist = params.artist.as_deref().unwrap_or("");
+        state
+            .innertube
+            .resolve_playable_audio(artist, &params.title, params.duration)
+            .await?
+    };
+    let ttl = Duration::from_secs(state.config.stream_url_ttl_secs);
+    {
+        let mut cache = state.stream_cache.write().await;
+        cache.insert(
+            key,
+            CachedStream {
+                stream: direct.clone(),
+                expires_at: Instant::now() + ttl,
+            },
+        );
+    }
+
+    Ok((direct, false))
+}
+
+pub async fn preresolve(
+    State(state): State<AppState>,
+    Json(params): Json<StreamParams>,
+) -> Result<Json<PreResolveResponse>, AppError> {
+    let key = params.cache_key();
+    let (resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+    Ok(Json(PreResolveResponse {
+        cache_key: key,
+        cached: was_cached,
+        content_type: resolved.content_type,
+        duration_sec: resolved.duration_sec,
+    }))
+}
+
+pub async fn stream_audio(
+    State(state): State<AppState>,
+    Query(params): Query<StreamParams>,
+    req_headers: HeaderMap,
+) -> Result<Response, AppError> {
+    let (mut resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+
+    let mut upstream = fetch_upstream(&state, &resolved, &req_headers).await?;
+
+    // If a cached URL expired early (403/410), refresh once immediately
+    if matches!(upstream.status(), StatusCode::FORBIDDEN | StatusCode::GONE) && was_cached {
+        let (fresh, _) = resolve_direct(&state, &params, true).await?;
+        resolved = fresh;
+        upstream = fetch_upstream(&state, &resolved, &req_headers).await?;
+    }
+
+    let status = upstream.status();
+    if !status.is_success() && status != StatusCode::PARTIAL_CONTENT {
+        return Err(AppError::Upstream(format!(
+            "Audio stream returned HTTP {status}"
+        )));
+    }
+
+    let mut builder = Response::builder().status(status);
+    let headers_mut = builder
+        .headers_mut()
+        .ok_or_else(|| AppError::Internal("Failed to build response headers".into()))?;
+
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| {
+            HeaderValue::from_str(&resolved.content_type)
+                .unwrap_or_else(|_| HeaderValue::from_static("audio/mp4"))
+        });
+
+    headers_mut.insert(header::CONTENT_TYPE, content_type);
+    headers_mut.insert(header::ACCEPT_RANGES, HeaderValue::from_static("bytes"));
+    headers_mut.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+
+    if let Some(len) = upstream.headers().get(header::CONTENT_LENGTH) {
+        headers_mut.insert(header::CONTENT_LENGTH, len.clone());
+    }
+    if let Some(range) = upstream.headers().get(header::CONTENT_RANGE) {
+        headers_mut.insert(header::CONTENT_RANGE, range.clone());
+    }
+
+    let byte_stream = upstream.bytes_stream().map_err(std::io::Error::other);
+    builder
+        .body(Body::from_stream(byte_stream))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+const MAX_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MB bounded chunks
+
+async fn fetch_upstream(
+    state: &AppState,
+    resolved: &DirectAudioStream,
+    req_headers: &HeaderMap,
+) -> Result<reqwest::Response, AppError> {
+    let mut req = state
+        .http
+        .get(&resolved.url)
+        .header(header::USER_AGENT, &resolved.user_agent);
+
+    let bounded = build_bounded_range(
+        req_headers.get(header::RANGE).and_then(|v| v.to_str().ok()),
+        resolved.content_length,
+    );
+    req = req.header(header::RANGE, bounded);
+
+    Ok(req.send().await?)
+}
+
+fn build_bounded_range(range_hdr: Option<&str>, content_length: Option<u64>) -> String {
+    let mut start: u64 = 0;
+    let mut requested_end: Option<u64> = None;
+
+    if let Some(hdr) = range_hdr
+        && let Some(spec) = hdr.strip_prefix("bytes=")
+        && let Some(first) = spec.split(',').next()
+        && let Some((s, e)) = first.trim().split_once('-')
+    {
+        if !s.is_empty() {
+            start = s.parse().unwrap_or(0);
+            if !e.is_empty() {
+                requested_end = e.parse().ok();
+            }
+        } else if !e.is_empty()
+            && let (Ok(suffix), Some(total)) = (e.parse::<u64>(), content_length)
+        {
+            start = total.saturating_sub(suffix);
+            requested_end = Some(total.saturating_sub(1));
+        }
+    }
+
+    let max_end = match content_length {
+        Some(total) if total > 0 => total - 1,
+        _ => start + MAX_CHUNK_SIZE - 1,
+    };
+
+    let end = match requested_end {
+        Some(e) => e.min(start + MAX_CHUNK_SIZE - 1).min(max_end),
+        None => (start + MAX_CHUNK_SIZE - 1).min(max_end),
+    };
+
+    let safe_start = start.min(end);
+    format!("bytes={safe_start}-{end}")
+}
+
+#[derive(Deserialize)]
+pub struct HlsSegQuery {
+    pub u: String,
+}
+
+/// Serves a rewritten audio-only HLS media playlist (`m3u8`) for instant, zero-403 playback & seeking.
+pub async fn hls_playlist(
+    State(state): State<AppState>,
+    Query(params): Query<StreamParams>,
+) -> Result<Response, AppError> {
+    let (mut resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+
+    let mut hls_url = resolved.hls_manifest_url.clone();
+    if hls_url.is_none() && was_cached {
+        let (fresh, _) = resolve_direct(&state, &params, true).await?;
+        resolved = fresh;
+        hls_url = resolved.hls_manifest_url.clone();
+    }
+
+    let master_url = hls_url
+        .ok_or_else(|| AppError::Upstream("Track has no HLS manifest available".into()))?;
+
+    let master_resp = state
+        .http
+        .get(&master_url)
+        .header(header::USER_AGENT, VISIONOS_USER_AGENT)
+        .send()
+        .await?;
+
+    let master_text = if matches!(master_resp.status(), StatusCode::FORBIDDEN | StatusCode::GONE)
+        && was_cached
+    {
+        let (fresh, _) = resolve_direct(&state, &params, true).await?;
+        let fresh_url = fresh
+            .hls_manifest_url
+            .ok_or_else(|| AppError::Upstream("Track has no HLS manifest available".into()))?;
+        state
+            .http
+            .get(&fresh_url)
+            .header(header::USER_AGENT, VISIONOS_USER_AGENT)
+            .send()
+            .await?
+            .text()
+            .await?
+    } else {
+        master_resp.text().await?
+    };
+
+    // Pick the highest-quality TYPE=AUDIO variant from the master manifest
+    static URI_RE: OnceLock<Regex> = OnceLock::new();
+    let uri_re = URI_RE.get_or_init(|| Regex::new(r#"URI="([^"]+)""#).expect("valid"));
+
+    let audio_uri = master_text
+        .lines()
+        .filter(|l| l.contains("TYPE=AUDIO"))
+        .filter_map(|l| uri_re.captures(l).and_then(|c| c.get(1)).map(|m| m.as_str()))
+        .last()
+        .ok_or_else(|| AppError::Upstream("No audio variant found in HLS manifest".into()))?;
+
+    let media_text = state
+        .http
+        .get(audio_uri)
+        .header(header::USER_AGENT, VISIONOS_USER_AGENT)
+        .send()
+        .await?
+        .text()
+        .await?;
+
+    // Rewrite segment & init-map URLs so they proxy cleanly through /api/hls/seg
+    let mut rewritten = String::with_capacity(media_text.len() + 1024);
+    for line in media_text.lines() {
+        let trimmed = line.trim();
+        if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
+            rewritten.push_str("/api/hls/seg?u=");
+            rewritten.push_str(&urlencoding::encode(trimmed));
+            rewritten.push('\n');
+        } else if trimmed.starts_with("#EXT-X-MAP:") {
+            let replaced = uri_re.replace_all(trimmed, |caps: &regex::Captures| {
+                let raw = &caps[1];
+                format!(r#"URI="/api/hls/seg?u={}""#, urlencoding::encode(raw))
+            });
+            rewritten.push_str(&replaced);
+            rewritten.push('\n');
+        } else {
+            rewritten.push_str(line);
+            rewritten.push('\n');
+        }
+    }
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "application/vnd.apple.mpegurl")
+        .header(header::CACHE_CONTROL, "no-store")
+        .body(Body::from(rewritten))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// Proxies an individual HLS audio segment from YouTube's CDN.
+pub async fn hls_segment(
+    State(state): State<AppState>,
+    Query(params): Query<HlsSegQuery>,
+) -> Result<Response, AppError> {
+    let parsed = Url::parse(&params.u)
+        .map_err(|_| AppError::BadRequest("Invalid segment URL".into()))?;
+    let host = parsed.host_str().unwrap_or("");
+    let allowed = host.ends_with(".googlevideo.com")
+        || host == "googlevideo.com"
+        || host.ends_with(".youtube.com");
+    if parsed.scheme() != "https" || !allowed {
+        return Err(AppError::BadRequest("Segment host not allowed".into()));
+    }
+
+    let upstream = state
+        .http
+        .get(&params.u)
+        .header(header::USER_AGENT, VISIONOS_USER_AGENT)
+        .send()
+        .await?;
+
+    let status = upstream.status();
+    if !status.is_success() {
+        return Err(AppError::Upstream(format!(
+            "HLS segment returned HTTP {status}"
+        )));
+    }
+
+    let content_type = upstream
+        .headers()
+        .get(header::CONTENT_TYPE)
+        .cloned()
+        .unwrap_or_else(|| HeaderValue::from_static("video/mp2t"));
+
+    let mut builder = Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CACHE_CONTROL, "public, max-age=3600");
+
+    if let Some(len) = upstream.headers().get(header::CONTENT_LENGTH) {
+        builder = builder.header(header::CONTENT_LENGTH, len.clone());
+    }
+
+    let byte_stream = upstream.bytes_stream().map_err(std::io::Error::other);
+    builder
+        .body(Body::from_stream(byte_stream))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}

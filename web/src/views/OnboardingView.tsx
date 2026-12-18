@@ -1,0 +1,369 @@
+import React, { useRef, useState } from 'react';
+import { ArrowRight, Check, Disc3, FileSpreadsheet, Link2, Loader2 } from 'lucide-react';
+import { api } from '../api';
+import { useAuth } from '../context/AuthContext';
+import { parseMusicCsv } from '../lib/csv';
+
+interface OnboardingViewProps {
+  onFinished: () => void;
+}
+
+export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) => {
+  const { user, hasUsers, register, login, completeOnboarding } = useAuth();
+
+  // If user is already signed in but hasn't finished onboarding, jump straight to Step 2 (Import)
+  const [step, setStep] = useState<'auth' | 'import'>(user ? 'import' : 'auth');
+  const [mode, setMode] = useState<'register' | 'login'>(hasUsers ? 'login' : 'register');
+
+  // Auth form fields
+  const [name, setName] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [authError, setAuthError] = useState<string | null>(null);
+  const [submitting, setSubmitting] = useState(false);
+
+  // Step 2: Import state
+  const [playlistUrl, setPlaylistUrl] = useState('');
+  const [importing, setImporting] = useState(false);
+  const [importStatus, setImportStatus] = useState<string[]>([]);
+  const [importError, setImportError] = useState<string | null>(null);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+
+  const handleAuthSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    setSubmitting(true);
+    try {
+      if (mode === 'register') {
+        await register(name, email, password);
+        setStep('import');
+      } else {
+        const loggedIn = await login(email, password);
+        if (loggedIn.onboarding_completed) {
+          onFinished();
+        } else {
+          setStep('import');
+        }
+      }
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Authentication failed');
+    } finally {
+      setSubmitting(false);
+    }
+  };
+
+  const handleImportUrl = async (e: React.FormEvent) => {
+    e.preventDefault();
+    const url = playlistUrl.trim();
+    if (!url) return;
+    setImportError(null);
+    setImporting(true);
+    try {
+      const resource = await api.resolveUrl(url);
+      if (resource.tracks.length === 0) {
+        throw new Error('No tracks found at that link');
+      }
+      await api.createPlaylist({
+        title: resource.title,
+        subtitle: resource.subtitle ?? undefined,
+        description: resource.description ?? undefined,
+        cover_url: resource.cover_url ?? undefined,
+        source: resource.source,
+        external_url: resource.external_url ?? url,
+        tracks: resource.tracks,
+      });
+      setImportStatus((prev) => [
+        ...prev,
+        `Imported "${resource.title}" (${resource.tracks.length} tracks)`,
+      ]);
+      setPlaylistUrl('');
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to import link');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleCsvFiles = async (files: FileList | null) => {
+    if (!files || files.length === 0) return;
+    setImportError(null);
+    setImporting(true);
+    try {
+      for (const file of Array.from(files)) {
+        const text = await file.text();
+        const parsed = parseMusicCsv(file.name, text);
+        if (parsed.items.length === 0) continue;
+
+        if (parsed.looksLikeLikedSongs) {
+          await api.bulkLikeTracks(
+            parsed.items.map((item) => ({
+              track: item.track,
+              liked_at: item.liked_at,
+            }))
+          );
+          setImportStatus((prev) => [
+            ...prev,
+            `Imported ${parsed.items.length} tracks into Liked Songs`,
+          ]);
+        } else {
+          await api.createPlaylist({
+            title: parsed.suggestedTitle,
+            source: 'csv',
+            tracks: parsed.items.map((item) => item.track),
+          });
+          setImportStatus((prev) => [
+            ...prev,
+            `Imported "${parsed.suggestedTitle}" (${parsed.items.length} tracks)`,
+          ]);
+        }
+      }
+    } catch (err) {
+      setImportError(err instanceof Error ? err.message : 'Failed to import CSV');
+    } finally {
+      setImporting(false);
+      if (fileInputRef.current) fileInputRef.current.value = '';
+    }
+  };
+
+  const handleFinish = async () => {
+    try {
+      await completeOnboarding();
+    } catch {
+      // ignore
+    }
+    onFinished();
+  };
+
+  return (
+    <div className="h-screen w-screen bg-black text-white flex flex-col items-center justify-center px-6 select-none overflow-y-auto">
+      <div className="w-full max-w-[420px] py-10">
+        {/* Brand */}
+        <div className="flex items-center gap-2.5 mb-8">
+          <div className="w-8 h-8 rounded-full bg-white text-black flex items-center justify-center">
+            <Disc3 size={18} strokeWidth={2.2} />
+          </div>
+          <span className="text-[18px] font-bold tracking-tight">Grom</span>
+        </div>
+
+        {/* Step indicator */}
+        <div className="flex items-center gap-2 mb-6 text-[11px] uppercase tracking-widest text-[#777]">
+          <span className={step === 'auth' ? 'text-white font-semibold' : ''}>01 Account</span>
+          <span>/</span>
+          <span className={step === 'import' ? 'text-white font-semibold' : ''}>
+            02 Import Music
+          </span>
+        </div>
+
+        {step === 'auth' ? (
+          <div>
+            <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
+              {mode === 'register' ? 'Create your account' : 'Welcome back'}
+            </h1>
+            <p className="text-[13px] text-[#8e8e8e] mb-7">
+              {mode === 'register'
+                ? 'Set up your personal library, liked songs, and taste recommendations.'
+                : 'Sign in to access your library and playlists.'}
+            </p>
+
+            {/* Mode switcher */}
+            <div className="flex items-center gap-2 mb-6 border-b border-white/[0.1] pb-3">
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('register');
+                  setAuthError(null);
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                  mode === 'register'
+                    ? 'bg-white text-black font-semibold'
+                    : 'text-[#8e8e8e] hover:text-white'
+                }`}
+              >
+                Create account
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  setMode('login');
+                  setAuthError(null);
+                }}
+                className={`px-3.5 py-1.5 rounded-full text-[12px] transition-colors ${
+                  mode === 'login'
+                    ? 'bg-white text-black font-semibold'
+                    : 'text-[#8e8e8e] hover:text-white'
+                }`}
+              >
+                Sign in
+              </button>
+            </div>
+
+            <form onSubmit={handleAuthSubmit} className="flex flex-col gap-4">
+              {mode === 'register' && (
+                <div>
+                  <label className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5">
+                    Name
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={name}
+                    onChange={(e) => setName(e.target.value)}
+                    placeholder="Cyril"
+                    autoFocus
+                    className="w-full bg-[#0a0a0a] border border-white/15 rounded-md px-3.5 py-2.5 text-[14px] text-white placeholder-[#555] focus:outline-none focus:border-white/50"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5">
+                  Email
+                </label>
+                <input
+                  type="email"
+                  required
+                  value={email}
+                  onChange={(e) => setEmail(e.target.value)}
+                  placeholder="you@example.com"
+                  autoFocus={mode === 'login'}
+                  className="w-full bg-[#0a0a0a] border border-white/15 rounded-md px-3.5 py-2.5 text-[14px] text-white placeholder-[#555] focus:outline-none focus:border-white/50"
+                />
+              </div>
+
+              <div>
+                <label className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5">
+                  Password
+                </label>
+                <input
+                  type="password"
+                  required
+                  minLength={6}
+                  value={password}
+                  onChange={(e) => setPassword(e.target.value)}
+                  placeholder="At least 6 characters"
+                  className="w-full bg-[#0a0a0a] border border-white/15 rounded-md px-3.5 py-2.5 text-[14px] text-white placeholder-[#555] focus:outline-none focus:border-white/50"
+                />
+              </div>
+
+              {authError && (
+                <div className="text-[12px] text-red-400 border border-red-500/30 bg-red-500/10 rounded-md px-3 py-2">
+                  {authError}
+                </div>
+              )}
+
+              <button
+                type="submit"
+                disabled={submitting}
+                className="mt-2 w-full bg-white text-black font-semibold text-[14px] py-2.5 rounded-full flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 transition-opacity"
+              >
+                {submitting ? (
+                  <Loader2 size={16} className="animate-spin" />
+                ) : (
+                  <>
+                    <span>{mode === 'register' ? 'Continue' : 'Sign in'}</span>
+                    <ArrowRight size={15} />
+                  </>
+                )}
+              </button>
+            </form>
+          </div>
+        ) : (
+          <div>
+            <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
+              Bring your playlists{user?.name ? `, ${user.name}` : ''}
+            </h1>
+            <p className="text-[13px] text-[#8e8e8e] mb-7">
+              Import a Spotify or YouTube Music link, or drop Exportify CSV files to seed your taste profile right away.
+            </p>
+
+            {/* Paste Spotify / YouTube link */}
+            <form onSubmit={handleImportUrl} className="mb-5">
+              <label className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5">
+                Spotify or YouTube Playlist Link
+              </label>
+              <div className="flex gap-2">
+                <div className="flex-1 flex items-center gap-2 bg-[#0a0a0a] border border-white/15 rounded-md px-3">
+                  <Link2 size={14} className="text-[#777] shrink-0" />
+                  <input
+                    type="url"
+                    value={playlistUrl}
+                    onChange={(e) => setPlaylistUrl(e.target.value)}
+                    placeholder="https://open.spotify.com/playlist/..."
+                    className="w-full bg-transparent py-2.5 text-[13px] text-white placeholder-[#555] focus:outline-none"
+                  />
+                </div>
+                <button
+                  type="submit"
+                  disabled={importing || !playlistUrl.trim()}
+                  className="px-4 py-2.5 rounded-md border border-white/20 text-[13px] font-medium text-white hover:bg-white hover:text-black disabled:opacity-40 transition-colors"
+                >
+                  Import
+                </button>
+              </div>
+            </form>
+
+            {/* Drop CSV files */}
+            <div className="mb-5">
+              <label className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5">
+                Or Import Spotify CSV Files
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept=".csv,text/csv"
+                multiple
+                onChange={(e) => void handleCsvFiles(e.target.files)}
+                className="hidden"
+              />
+              <button
+                type="button"
+                disabled={importing}
+                onClick={() => fileInputRef.current?.click()}
+                className="w-full border border-dashed border-white/20 hover:border-white/50 rounded-md py-5 px-4 flex flex-col items-center gap-1.5 text-[#a3a3a3] hover:text-white transition-colors"
+              >
+                {importing ? (
+                  <Loader2 size={18} className="animate-spin text-white" />
+                ) : (
+                  <FileSpreadsheet size={18} />
+                )}
+                <span className="text-[13px] font-medium">
+                  Choose Liked_Songs.csv or playlist CSVs
+                </span>
+                <span className="text-[11px] text-[#666]">Supports multiple files at once</span>
+              </button>
+            </div>
+
+            {importStatus.length > 0 && (
+              <div className="mb-5 flex flex-col gap-1.5">
+                {importStatus.map((msg, i) => (
+                  <div
+                    key={i}
+                    className="flex items-center gap-2 text-[12px] text-white bg-white/[0.06] border border-white/10 rounded px-3 py-2"
+                  >
+                    <Check size={14} className="shrink-0" />
+                    <span className="truncate">{msg}</span>
+                  </div>
+                ))}
+              </div>
+            )}
+
+            {importError && (
+              <div className="mb-5 text-[12px] text-red-400 border border-red-500/30 bg-red-500/10 rounded-md px-3 py-2">
+                {importError}
+              </div>
+            )}
+
+            <button
+              type="button"
+              onClick={() => void handleFinish()}
+              className="w-full bg-white text-black font-semibold text-[14px] py-2.5 rounded-full flex items-center justify-center gap-2 hover:opacity-90 transition-opacity"
+            >
+              <span>{importStatus.length > 0 ? 'Start listening' : 'Skip for now'}</span>
+              <ArrowRight size={15} />
+            </button>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+};

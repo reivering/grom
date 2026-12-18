@@ -1,0 +1,15 @@
+# Rust
+backend/target/
+**/*.rs.bk
+
+# Node / Web
+web/node_modules/
+web/dist/
+web/.vite/
+
+# Env & local data
+.env
+.env.local
+*.db
+*.db-shm
+*.db-wal

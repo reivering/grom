@@ -1,0 +1,9 @@
+pub mod artwork;
+pub mod auth;
+pub mod discovery;
+pub mod health;
+pub mod library;
+pub mod lyrics;
+pub mod resolve;
+pub mod search;
+pub mod stream;
