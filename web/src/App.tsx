@@ -1,9 +1,12 @@
-import React, { useCallback, useState } from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { Loader2 } from 'lucide-react';
 import { openArtistByName } from './api';
 import { BottomNav } from './components/BottomNav';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { ImportModal } from './components/ImportModal';
+import { MiniPlayer } from './components/MiniPlayer';
+import { MobileNowPlaying } from './components/MobileNowPlaying';
+import { ProfileSheet } from './components/ProfileSheet';
 import { PlayerBar } from './components/PlayerBar';
 import { QueueDrawer } from './components/QueueDrawer';
 import { Sidebar } from './components/Sidebar';
@@ -11,10 +14,13 @@ import { TopBar } from './components/TopBar';
 import { AuthProvider, useAuth } from './context/AuthContext';
 import { LibraryProvider } from './context/LibraryContext';
 import { PlayerProvider } from './context/PlayerContext';
+import { popBackLayer } from './lib/backStack';
+import { useIsMobile } from './lib/useIsMobile';
 import type { AppView } from './types';
 import { DetailView } from './views/DetailView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
+import { LocalFilesView } from './views/LocalFilesView';
 import { LyricsView } from './views/LyricsView';
 import { OnboardingView } from './views/OnboardingView';
 import { SearchView } from './views/SearchView';
@@ -27,8 +33,17 @@ const AppShell: React.FC = () => {
   const [queueOpen, setQueueOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
+  const [mobileLyricsOpen, setMobileLyricsOpen] = useState(false);
+  const [profileOpen, setProfileOpen] = useState(false);
+  const isMobile = useIsMobile();
+  const mainRef = useRef<HTMLElement | null>(null);
 
   const view = history[histIdx];
+
+  // Scroll to top whenever the page changes
+  useEffect(() => {
+    mainRef.current?.scrollTo({ top: 0 });
+  }, [histIdx, view]);
 
   const navigate = useCallback(
     (nextView: AppView) => {
@@ -85,8 +100,32 @@ const AppShell: React.FC = () => {
     }
   }, [view.kind, histIdx, goBack, navigate]);
 
+  // System back (Android gesture / button): close the top-most layer first,
+  // then walk back through page history. Returns false only at the root.
+  const backRef = useRef<() => boolean>(() => false);
+  backRef.current = () => {
+    if (popBackLayer()) return true;
+    if (profileOpen) return setProfileOpen(false), true;
+    if (importOpen) return setImportOpen(false), true;
+    if (mobileLyricsOpen) return setMobileLyricsOpen(false), true;
+    if (queueOpen) return setQueueOpen(false), true;
+    if (fullscreenOpen) return setFullscreenOpen(false), true;
+    if (histIdx > 0) return goBack(), true;
+    if (view.kind !== 'home') return navigate({ kind: 'home' }), true;
+    return false;
+  };
+  useEffect(() => {
+    const w = window as unknown as { __gromBack?: () => boolean };
+    w.__gromBack = () => backRef.current();
+    return () => {
+      delete w.__gromBack;
+    };
+  }, []);
+
+  const openNowPlaying = useCallback(() => setFullscreenOpen(true), []);
+
   return (
-    <div className="h-screen w-screen bg-black text-white flex flex-col overflow-hidden">
+    <div className="h-[100dvh] w-screen bg-[#121212] md:bg-black text-white flex flex-col overflow-hidden">
       {/* Main body: Full-stage Lyrics OR Sidebar + Center Viewport + Optional Queue Drawer */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {view.kind === 'lyrics' ? (
@@ -110,7 +149,7 @@ const AppShell: React.FC = () => {
               onOpenImportModal={() => setImportOpen(true)}
             />
 
-            <div className="flex-1 min-w-0 flex flex-col bg-black overflow-hidden">
+            <div className="flex-1 min-w-0 flex flex-col bg-[#121212] md:bg-black overflow-hidden relative">
               <TopBar
                 canGoBack={histIdx > 0}
                 canGoForward={histIdx < history.length - 1}
@@ -126,11 +165,15 @@ const AppShell: React.FC = () => {
                 onOpenFullscreen={() => setFullscreenOpen(true)}
               />
 
-              <main className="flex-1 min-h-0 overflow-y-auto bg-black">
+              <main
+                ref={mainRef}
+                className="flex-1 min-h-0 overflow-y-auto bg-[#121212] md:bg-black pb-[150px] md:pb-0"
+              >
                 {view.kind === 'home' && (
                   <HomeView
                     onNavigate={navigate}
                     onOpenImportModal={() => setImportOpen(true)}
+                    onOpenProfile={() => setProfileOpen(true)}
                   />
                 )}
                 {view.kind === 'search' && (
@@ -138,20 +181,23 @@ const AppShell: React.FC = () => {
                     query={searchQuery}
                     onSelectQuery={(q) => setSearchQuery(q)}
                     onNavigate={navigate}
+                    onOpenProfile={() => setProfileOpen(true)}
                   />
                 )}
                 {view.kind === 'library' && (
                   <LibraryView
                     onNavigate={navigate}
                     onOpenImportModal={() => setImportOpen(true)}
+                    onOpenProfile={() => setProfileOpen(true)}
                   />
                 )}
                 {(view.kind === 'liked' ||
                   view.kind === 'playlist' ||
                   view.kind === 'album' ||
                   view.kind === 'artist') && (
-                  <DetailView view={view} onNavigate={navigate} />
+                  <DetailView view={view} onNavigate={navigate} onBack={goBack} />
                 )}
+                {view.kind === 'local' && <LocalFilesView onNavigate={navigate} onBack={goBack} />}
               </main>
             </div>
 
@@ -164,18 +210,27 @@ const AppShell: React.FC = () => {
         )}
       </div>
 
-      {/* Bottom fixed OLED Player Bar (Mini-Player on mobile, full bar on desktop) */}
+      {/* Desktop player bar */}
       <PlayerBar
         queueOpen={queueOpen}
         onToggleQueue={() => setQueueOpen((v) => !v)}
         lyricsActive={view.kind === 'lyrics'}
         onToggleLyrics={handleToggleLyrics}
-        onOpenFullscreen={() => setFullscreenOpen(true)}
+        onOpenFullscreen={openNowPlaying}
         onArtistClick={handleArtistClick}
       />
 
-      {/* Mobile Bottom Navigation Bar */}
-      {view.kind !== 'lyrics' && <BottomNav view={view} onNavigate={navigate} />}
+      {/* Phone: floating mini-player + bottom tabs, overlaid on the page */}
+      {view.kind !== 'lyrics' && (
+        <div className="md:hidden fixed inset-x-0 bottom-0 z-30 pointer-events-none">
+          <div className="pointer-events-auto">
+            <MiniPlayer onOpen={openNowPlaying} />
+          </div>
+          <div className="pointer-events-auto">
+            <BottomNav view={view} onNavigate={navigate} onCreate={() => setImportOpen(true)} />
+          </div>
+        </div>
+      )}
 
       {/* Modals & Overlays */}
       <ImportModal
@@ -184,11 +239,31 @@ const AppShell: React.FC = () => {
         onCreatedPlaylist={(id) => navigate({ kind: 'playlist', id })}
         onImportedLiked={() => navigate({ kind: 'liked' })}
       />
-      <FullscreenPlayer
-        open={fullscreenOpen}
-        onClose={() => setFullscreenOpen(false)}
-        onOpenLyrics={() => navigate({ kind: 'lyrics' })}
-        onArtistClick={handleArtistClick}
+      {isMobile ? (
+        <MobileNowPlaying
+          open={fullscreenOpen}
+          lyricsOpen={mobileLyricsOpen}
+          onClose={() => {
+            setMobileLyricsOpen(false);
+            setFullscreenOpen(false);
+          }}
+          onOpenLyrics={() => setMobileLyricsOpen(true)}
+          onCloseLyrics={() => setMobileLyricsOpen(false)}
+          onOpenQueue={() => setQueueOpen(true)}
+          onArtistClick={handleArtistClick}
+        />
+      ) : (
+        <FullscreenPlayer
+          open={fullscreenOpen}
+          onClose={() => setFullscreenOpen(false)}
+          onOpenLyrics={() => navigate({ kind: 'lyrics' })}
+          onArtistClick={handleArtistClick}
+        />
+      )}
+      <ProfileSheet
+        open={profileOpen}
+        onClose={() => setProfileOpen(false)}
+        onOpenLocalFiles={() => navigate({ kind: 'local' })}
       />
     </div>
   );

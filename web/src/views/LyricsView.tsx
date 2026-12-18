@@ -7,31 +7,11 @@ import { usePlayer } from '../context/PlayerContext';
 import { parseLrc } from '../lib/format';
 import type { LyricsResponse } from '../types';
 
-interface LyricsViewProps {
-  compact?: boolean;
-  onClose?: () => void;
-  onArtistClick?: (artistName: string) => void;
-}
-
-export const LyricsView: React.FC<LyricsViewProps> = ({
-  compact = false,
-  onClose,
-  onArtistClick,
-}) => {
-  const { currentTrack, currentTime, seek } = usePlayer();
+/** Fetches lyrics for the current track and tracks the active synced line. */
+export function useTrackLyrics() {
+  const { currentTrack, currentTime } = usePlayer();
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [loading, setLoading] = useState(false);
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const activeRef = useRef<HTMLButtonElement | null>(null);
-
-  useEffect(() => {
-    if (!onClose) return;
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') onClose();
-    };
-    window.addEventListener('keydown', onKey);
-    return () => window.removeEventListener('keydown', onKey);
-  }, [onClose]);
 
   useEffect(() => {
     if (!currentTrack) {
@@ -82,6 +62,34 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     }
     return idx;
   }, [syncedLines, currentTime]);
+
+  return { lyrics, loading, syncedLines, activeIndex };
+}
+
+interface LyricsViewProps {
+  compact?: boolean;
+  onClose?: () => void;
+  onArtistClick?: (artistName: string) => void;
+}
+
+export const LyricsView: React.FC<LyricsViewProps> = ({
+  compact = false,
+  onClose,
+  onArtistClick,
+}) => {
+  const { currentTrack, seek } = usePlayer();
+  const { lyrics, loading, syncedLines, activeIndex } = useTrackLyrics();
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+
+  useEffect(() => {
+    if (!onClose) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') onClose();
+    };
+    window.addEventListener('keydown', onKey);
+    return () => window.removeEventListener('keydown', onKey);
+  }, [onClose]);
 
   // Keep the active line positioned cleanly near the upper-third (like the reference)
   useEffect(() => {

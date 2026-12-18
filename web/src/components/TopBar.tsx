@@ -55,7 +55,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   };
 
   return (
-    <header className="h-[52px] shrink-0 bg-black flex items-center justify-between px-3.5 md:px-6 gap-2 select-none relative z-20">
+    <header className="hidden md:flex h-[52px] shrink-0 bg-black items-center justify-between px-3.5 md:px-6 gap-2 select-none relative z-20">
       {/* Left: history arrows (desktop) + borderless inline search */}
       <div className="flex items-center gap-2 md:gap-4 flex-1 min-w-0 max-w-xl">
         <div className="hidden md:flex items-center gap-2">

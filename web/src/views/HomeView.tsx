@@ -3,6 +3,7 @@ import { Heart, Play, Plus, RefreshCw, Search } from 'lucide-react';
 import { api, getTrackCoverUrl, openArtistByName } from '../api';
 import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
+import { Avatar } from '../components/ProfileSheet';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { getTimeGreeting } from '../lib/format';
@@ -11,9 +12,14 @@ import type { AppView, DiscoveryResponse } from '../types';
 interface HomeViewProps {
   onNavigate: (view: AppView) => void;
   onOpenImportModal: () => void;
+  onOpenProfile?: () => void;
 }
 
-export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModal }) => {
+type HomeFilter = 'all' | 'music' | 'playlists' | 'artists';
+
+export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModal, onOpenProfile }) => {
+  const [filter, setFilter] = useState<HomeFilter>('all');
+  const show = (...kinds: HomeFilter[]) => filter === 'all' || kinds.includes(filter);
   const { library } = useLibrary();
   const { playTrack, playList } = usePlayer();
   const [discovery, setDiscovery] = useState<DiscoveryResponse | null>(null);
@@ -112,15 +118,38 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
     library.saved_artists.length === 0;
 
   return (
-    <div className="px-4 md:px-6 pt-2 md:pt-3 pb-8 md:pb-14 select-none">
-      {/* Greeting */}
-      <h1 className="text-[24px] md:text-[28px] font-bold tracking-tight text-white mb-4 md:mb-5">
+    <div className="px-4 md:px-6 pt-0 md:pt-3 pb-8 md:pb-14 select-none">
+      {/* Phone header: avatar + filter chips */}
+      <div className="md:hidden sticky top-0 z-10 -mx-4 px-4 pt-3 pb-3 bg-[#121212] flex items-center gap-2 overflow-x-auto no-scrollbar">
+        <Avatar onClick={onOpenProfile} />
+        {(
+          [
+            ['all', 'All'],
+            ['music', 'Music'],
+            ['playlists', 'Playlists'],
+            ['artists', 'Artists'],
+          ] as [HomeFilter, string][]
+        ).map(([key, label]) => (
+          <button
+            key={key}
+            onClick={() => setFilter(key)}
+            className={`h-8 px-4 rounded-full text-[13px] shrink-0 transition-colors ${
+              filter === key ? 'bg-white text-black font-semibold' : 'bg-white/[0.1] text-white'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      {/* Desktop greeting */}
+      <h1 className="hidden md:block text-[28px] font-bold tracking-tight text-white mb-5">
         {name ? `${greeting} ${name}` : greeting}
       </h1>
 
       {/* Frameless Quick-access grid */}
-      {quickItems.length > 0 && (
-        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2.5 md:gap-x-6 md:gap-y-2.5 mb-7 md:mb-9">
+      {quickItems.length > 0 && show('playlists') && (
+        <section className="grid grid-cols-2 lg:grid-cols-4 gap-2 md:gap-x-6 md:gap-y-2.5 mb-7 md:mb-9">
           {quickItems.map((item) => (
             <div
               key={item.key}
@@ -131,17 +160,17 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                   onNavigate({ kind: 'album', id: item.id, source: item.source });
                 else playTrack(library.recently_played[item.trackIdx], library.recently_played, item.trackIdx);
               }}
-              className="group flex items-center gap-2.5 md:gap-3.5 rounded-md bg-white/[0.06] md:bg-transparent hover:bg-white/[0.08] pr-2.5 md:pr-3 cursor-pointer transition-colors overflow-hidden"
+              className="group flex items-center gap-2.5 md:gap-3.5 h-14 md:h-auto rounded md:rounded-md bg-white/[0.1] md:bg-transparent active:bg-white/[0.16] md:hover:bg-white/[0.08] pr-2 md:pr-3 cursor-pointer transition-colors overflow-hidden"
             >
               {item.kind === 'liked' ? (
-                <div className="w-12 h-12 rounded bg-[#141414] border border-white/[0.08] flex items-center justify-center shrink-0">
+                <div className="w-14 h-14 md:w-12 md:h-12 md:rounded bg-gradient-to-br from-[#4a2fd6] to-[#9fd4d0] md:bg-none md:bg-[#141414] md:border md:border-white/[0.08] flex items-center justify-center shrink-0">
                   <Heart size={19} className="text-white" fill="currentColor" />
                 </div>
               ) : (
-                <CoverArt src={item.cover} alt={item.title} className="w-12 h-12 rounded shrink-0" />
+                <CoverArt src={item.cover} alt={item.title} className="w-14 h-14 md:w-12 md:h-12 rounded-none md:rounded shrink-0" />
               )}
 
-              <span className="text-[12px] md:text-[13px] font-semibold text-white truncate flex-1 min-w-0">
+              <span className="text-[13px] font-bold md:font-semibold text-white line-clamp-2 md:truncate flex-1 min-w-0 leading-tight">
                 {item.title}
               </span>
 
@@ -184,11 +213,11 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       )}
 
       {/* Shelf: Made for you (Discovery & Taste) */}
-      {discovery && discovery.made_for_you.length > 0 && (
+      {show('music') && discovery && discovery.made_for_you.length > 0 && (
         <section className="mb-9">
           <div className="flex items-center justify-between mb-4">
             <div className="flex items-center gap-3 min-w-0">
-              <h2 className="text-[16px] font-bold text-white tracking-tight truncate">
+              <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight truncate">
                 {name ? `Made for ${name}` : 'Made for you'}
               </h2>
               {discovery.top_artists.length > 0 && (
@@ -227,7 +256,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
             </div>
           </div>
 
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
+          <div className="shelf">
             {discovery.made_for_you.slice(0, 8).map((track, idx) => (
               <div
                 key={`mfy-${track.id}-${idx}`}
@@ -267,10 +296,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       )}
 
       {/* Shelf: Because you listen to {Top Artist} */}
-      {discovery?.because_you_like && discovery.because_you_like.tracks.length > 0 && (
+      {show('music') && discovery?.because_you_like && discovery.because_you_like.tracks.length > 0 && (
         <section className="mb-9">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-[16px] font-bold text-white tracking-tight">
+            <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight">
               Because you listen to {discovery.because_you_like.seed_artist}
             </h2>
             <button
@@ -280,7 +309,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
               Play radio
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
+          <div className="shelf">
             {discovery.because_you_like.tracks.slice(0, 8).map((track, idx) => (
               <div
                 key={`byl-${track.id}-${idx}`}
@@ -320,12 +349,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       )}
 
       {/* Shelf: Artists you might like */}
-      {discovery && discovery.related_artists.length > 0 && (
+      {show('artists') && discovery && discovery.related_artists.length > 0 && (
         <section className="mb-9">
-          <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
+          <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight mb-4">
             Artists you might like
           </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
+          <div className="shelf">
             {discovery.related_artists.slice(0, 8).map((art) => (
               <div
                 key={`rel-${art.id}`}
@@ -352,12 +381,12 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       )}
 
       {/* Shelf: Recently played */}
-      {library.recently_played.length > 0 && (
+      {show('music') && library.recently_played.length > 0 && (
         <section className="mb-9">
-          <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
+          <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight mb-4">
             Recently played
           </h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
+          <div className="shelf">
             {library.recently_played.slice(0, 16).map((track, idx) => (
               <div
                 key={`${track.id}-${idx}`}
@@ -397,10 +426,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       )}
 
       {/* Shelf: Your playlists */}
-      {library.playlists.length > 0 && (
+      {show('playlists') && library.playlists.length > 0 && (
         <section className="mb-9">
           <div className="flex items-center justify-between mb-4">
-            <h2 className="text-[16px] font-bold text-white tracking-tight">Your playlists</h2>
+            <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight">Your playlists</h2>
             <button
               onClick={onOpenImportModal}
               className="text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
@@ -408,7 +437,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
               + Import / Create
             </button>
           </div>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
+          <div className="shelf">
             {library.playlists.map((pl) => (
               <div
                 key={pl.id}
@@ -447,10 +476,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       )}
 
       {/* Shelf: Saved albums */}
-      {library.saved_albums.length > 0 && (
+      {show('playlists') && library.saved_albums.length > 0 && (
         <section className="mb-9">
-          <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">Saved albums</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
+          <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight mb-4">Saved albums</h2>
+          <div className="shelf">
             {library.saved_albums.map((alb) => (
               <div
                 key={alb.id}
@@ -482,10 +511,10 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
       )}
 
       {/* Shelf: Your artists */}
-      {library.saved_artists.length > 0 && (
+      {show('artists') && library.saved_artists.length > 0 && (
         <section className="mb-9">
-          <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">Your artists</h2>
-          <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 lg:grid-cols-6 xl:grid-cols-8 gap-3.5 md:gap-5">
+          <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight mb-4">Your artists</h2>
+          <div className="shelf">
             {library.saved_artists.map((art) => (
               <div
                 key={art.id}

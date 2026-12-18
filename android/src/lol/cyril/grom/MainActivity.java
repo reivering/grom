@@ -2,6 +2,12 @@ package lol.cyril.grom;
 
 import android.annotation.SuppressLint;
 import android.app.Activity;
+import android.content.ClipData;
+import android.content.Intent;
+import android.window.OnBackInvokedCallback;
+import android.window.OnBackInvokedDispatcher;
+import android.webkit.ValueCallback;
+import android.widget.Toast;
 import android.content.res.AssetManager;
 import android.graphics.Color;
 import android.graphics.Insets;
@@ -28,7 +34,11 @@ import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final String APP_HOST = "appassets.androidplatform.net";
+    private static final int FILE_CHOOSER_REQUEST = 4201;
     private WebView webView;
+    private ValueCallback<Uri[]> fileCallback;
+    private long lastBackAt = 0L;
+    private OnBackInvokedCallback backCallback;
 
     @SuppressLint("SetJavaScriptEnabled")
     @Override
@@ -82,7 +92,29 @@ public class MainActivity extends Activity {
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
 
-        webView.setWebChromeClient(new WebChromeClient());
+        webView.setWebChromeClient(new WebChromeClient() {
+            // <input type="file"> support, used by "Local files" (files stay on this device)
+            @Override
+            public boolean onShowFileChooser(WebView view, ValueCallback<Uri[]> callback, FileChooserParams params) {
+                if (fileCallback != null) {
+                    fileCallback.onReceiveValue(null);
+                }
+                fileCallback = callback;
+                Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+                intent.addCategory(Intent.CATEGORY_OPENABLE);
+                intent.setType("audio/*");
+                intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
+                        params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
+                try {
+                    startActivityForResult(intent, FILE_CHOOSER_REQUEST);
+                } catch (Exception e) {
+                    fileCallback = null;
+                    callback.onReceiveValue(null);
+                    return false;
+                }
+                return true;
+            }
+        });
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
@@ -106,6 +138,64 @@ public class MainActivity extends Activity {
         ));
         setContentView(root);
         webView.loadUrl("https://" + APP_HOST + "/index.html");
+
+        // Android 13+ (and always with targetSdk 36) routes back through
+        // OnBackInvokedDispatcher; onBackPressed is no longer called there.
+        if (Build.VERSION.SDK_INT >= 33) {
+            backCallback = this::handleBack;
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
+        }
+    }
+
+    /** Ask the web app to close the top layer / go back a page. Only exit when
+     * it's already at the root AND back is pressed twice within 2 seconds. */
+    private void handleBack() {
+        if (webView == null) {
+            finish();
+            return;
+        }
+        webView.evaluateJavascript(
+                "(function(){try{return window.__gromBack?!!window.__gromBack():false}catch(e){return false}})()",
+                result -> {
+                    if ("true".equals(result)) {
+                        lastBackAt = 0L;
+                        return;
+                    }
+                    long now = System.currentTimeMillis();
+                    if (now - lastBackAt < 2000) {
+                        // Keep playback alive like a music app: send to background instead of destroying
+                        moveTaskToBack(true);
+                        lastBackAt = 0L;
+                    } else {
+                        lastBackAt = now;
+                        Toast.makeText(MainActivity.this, "Press back again to exit", Toast.LENGTH_SHORT).show();
+                    }
+                });
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        if (requestCode == FILE_CHOOSER_REQUEST) {
+            Uri[] result = null;
+            if (resultCode == RESULT_OK && data != null) {
+                ClipData clip = data.getClipData();
+                if (clip != null && clip.getItemCount() > 0) {
+                    result = new Uri[clip.getItemCount()];
+                    for (int i = 0; i < clip.getItemCount(); i++) {
+                        result[i] = clip.getItemAt(i).getUri();
+                    }
+                } else if (data.getData() != null) {
+                    result = new Uri[]{data.getData()};
+                }
+            }
+            if (fileCallback != null) {
+                fileCallback.onReceiveValue(result);
+                fileCallback = null;
+            }
+            return;
+        }
+        super.onActivityResult(requestCode, resultCode, data);
     }
 
     private WebResourceResponse serveAsset(String path) {
@@ -151,15 +241,14 @@ public class MainActivity extends Activity {
     @Override
     @SuppressWarnings("deprecation")
     public void onBackPressed() {
-        if (webView != null && webView.canGoBack()) {
-            webView.goBack();
-        } else {
-            super.onBackPressed();
-        }
+        handleBack();
     }
 
     @Override
     protected void onDestroy() {
+        if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
+            getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
+        }
         if (webView != null) {
             webView.destroy();
             webView = null;

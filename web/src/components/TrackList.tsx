@@ -1,9 +1,11 @@
 import React, { useState } from 'react';
-import { Clock, Heart, ListPlus, Pause, Play, Plus, Trash2 } from 'lucide-react';
+import { Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plus, Trash2, User } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
+import { useBackLayer } from '../lib/backStack';
+import { isDeviceTrack } from '../lib/localFiles';
 import type { Track } from '../types';
 import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
@@ -28,6 +30,9 @@ export const TrackList: React.FC<TrackListProps> = ({
   const { currentTrack, isPlaying, playTrack, togglePlay, enqueue } = usePlayer();
   const { library, isLiked, toggleLike, addTrackToPlaylist } = useLibrary();
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
+  const [sheetTrack, setSheetTrack] = useState<Track | null>(null);
+  const [sheetPlaylists, setSheetPlaylists] = useState(false);
+  useBackLayer(!!sheetTrack, () => (sheetPlaylists ? setSheetPlaylists(false) : setSheetTrack(null)));
 
   if (tracks.length === 0) {
     return (
@@ -125,18 +130,18 @@ export const TrackList: React.FC<TrackListProps> = ({
                   <CoverArt
                     src={getTrackCoverUrl(track)}
                     alt={track.title}
-                    className="w-11 h-11 md:w-10 md:h-10 rounded shrink-0"
+                    className="w-12 h-12 md:w-10 md:h-10 rounded-sm md:rounded shrink-0"
                   />
                 )}
                 <div className="min-w-0 flex-1">
                   <div
-                    className={`text-[14px] md:text-[13px] truncate ${
+                    className={`text-[15px] md:text-[13px] truncate ${
                       isCurrent ? 'text-white font-semibold' : 'text-white font-medium'
                     }`}
                   >
                     {track.title}
                   </div>
-                  <div className="text-[12px] text-[#8e8e8e] truncate">
+                  <div className="text-[13px] md:text-[12px] text-[#a7a7a7] md:text-[#8e8e8e] truncate mt-0.5 md:mt-0">
                     <ArtistLinks artist={track.artist} onArtistClick={onArtistClick} />
                   </div>
                 </div>
@@ -157,7 +162,7 @@ export const TrackList: React.FC<TrackListProps> = ({
                     toggleLike(track);
                   }}
                   title={liked ? 'Unlike' : 'Like'}
-                  className={`p-1.5 md:p-1 transition-opacity ${
+                  className={`hidden md:inline-flex p-1 transition-opacity ${
                     liked
                       ? 'text-white opacity-100'
                       : 'text-[#8e8e8e] hover:text-white md:opacity-0 md:group-hover:opacity-100'
@@ -225,6 +230,18 @@ export const TrackList: React.FC<TrackListProps> = ({
                   </button>
                 )}
 
+                <button
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    setSheetPlaylists(false);
+                    setSheetTrack(track);
+                  }}
+                  className="md:hidden w-9 h-9 -mr-1 flex items-center justify-center text-[#a7a7a7]"
+                  aria-label="More options"
+                >
+                  <MoreVertical size={20} />
+                </button>
+
                 <span className="hidden md:inline text-[12px] text-[#777] tabular-nums w-10 text-right">
                   {formatTime(track.duration_sec)}
                 </span>
@@ -233,6 +250,105 @@ export const TrackList: React.FC<TrackListProps> = ({
           );
         })}
       </div>
+
+      {/* Phone: track action sheet */}
+      {sheetTrack && (
+        <div className="md:hidden fixed inset-0 z-[70] flex flex-col justify-end fade-in" onClick={() => setSheetTrack(null)}>
+          <div className="absolute inset-0 bg-black/60" />
+          <div
+            onClick={(e) => e.stopPropagation()}
+            className="relative bg-[#242424] rounded-t-2xl pt-3 pb-5 max-h-[80vh] overflow-y-auto sheet-up"
+          >
+            <div className="w-10 h-1 rounded-full bg-white/30 mx-auto mb-4" />
+            <div className="flex items-center gap-3 px-5 pb-4 mb-1 border-b border-white/10">
+              <CoverArt src={getTrackCoverUrl(sheetTrack)} alt={sheetTrack.title} className="w-12 h-12 rounded-sm shrink-0" />
+              <div className="min-w-0">
+                <div className="text-[15px] font-semibold text-white truncate">{sheetTrack.title}</div>
+                <div className="text-[13px] text-[#a7a7a7] truncate">{sheetTrack.artist}</div>
+              </div>
+            </div>
+            {sheetPlaylists ? (
+              <>
+                <div className="px-5 pt-2 pb-1 text-[12px] font-semibold text-[#a7a7a7]">Add to playlist</div>
+                {library.playlists.map((pl) => (
+                  <button
+                    key={pl.id}
+                    onClick={async () => {
+                      const t = sheetTrack;
+                      setSheetTrack(null);
+                      await addTrackToPlaylist(pl.id, t);
+                    }}
+                    className="w-full flex items-center gap-3 px-5 py-2.5 text-left active:bg-white/10"
+                  >
+                    <CoverArt src={pl.cover_url} alt={pl.title} className="w-10 h-10 rounded-sm shrink-0" />
+                    <span className="text-[15px] text-white truncate">{pl.title}</span>
+                  </button>
+                ))}
+              </>
+            ) : (
+              <div className="flex flex-col">
+                {!isDeviceTrack(sheetTrack) && (
+                  <button
+                    onClick={() => {
+                      toggleLike(sheetTrack);
+                      setSheetTrack(null);
+                    }}
+                    className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                  >
+                    <Heart size={22} fill={isLiked(sheetTrack.id) ? 'currentColor' : 'none'} />
+                    <span className="text-[15px]">{isLiked(sheetTrack.id) ? 'Remove from Liked Songs' : 'Add to Liked Songs'}</span>
+                  </button>
+                )}
+                <button
+                  onClick={() => {
+                    enqueue(sheetTrack);
+                    setSheetTrack(null);
+                  }}
+                  className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                >
+                  <ListPlus size={22} />
+                  <span className="text-[15px]">Add to queue</span>
+                </button>
+                {library.playlists.length > 0 && !isDeviceTrack(sheetTrack) && (
+                  <button
+                    onClick={() => setSheetPlaylists(true)}
+                    className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                  >
+                    <Plus size={22} />
+                    <span className="text-[15px]">Add to playlist</span>
+                  </button>
+                )}
+                {onArtistClick && (
+                  <button
+                    onClick={() => {
+                      const a = sheetTrack.artist.split(/,|&| feat\.? | x /i)[0].trim();
+                      setSheetTrack(null);
+                      onArtistClick(a);
+                    }}
+                    className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                  >
+                    <User size={22} />
+                    <span className="text-[15px]">Go to artist</span>
+                  </button>
+                )}
+                {onRemoveTrack && (
+                  <button
+                    onClick={() => {
+                      const id = sheetTrack.id;
+                      setSheetTrack(null);
+                      onRemoveTrack(id);
+                    }}
+                    className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                  >
+                    <Trash2 size={22} />
+                    <span className="text-[15px]">Remove</span>
+                  </button>
+                )}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </div>
   );
 };

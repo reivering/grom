@@ -141,4 +141,5 @@ export type AppView =
   | { kind: 'playlist'; id: string }
   | { kind: 'album'; id: string; source?: string }
   | { kind: 'artist'; id: string; source?: string }
+  | { kind: 'local' }
   | { kind: 'lyrics' };

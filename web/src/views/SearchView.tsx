@@ -3,6 +3,7 @@ import { Check, Clock, Loader2, Play, Plus, Search as SearchIcon, X } from 'luci
 import { api, getTrackCoverUrl, openArtistByName } from '../api';
 import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
+import { Avatar } from '../components/ProfileSheet';
 import { TrackList } from '../components/TrackList';
 import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
@@ -13,6 +14,7 @@ interface SearchViewProps {
   query: string;
   onSelectQuery: (q: string) => void;
   onNavigate: (view: AppView) => void;
+  onOpenProfile?: () => void;
 }
 
 type RecentSearchItem =
@@ -45,7 +47,7 @@ function saveRecents(userId: string | null | undefined, items: RecentSearchItem[
   }
 }
 
-export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, onNavigate }) => {
+export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, onNavigate, onOpenProfile }) => {
   const { user } = useAuth();
   const { playList, playTrack } = usePlayer();
   const { refresh } = useLibrary();
@@ -147,14 +149,43 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
     setSavedResolved(true);
   };
 
+  // Phone-only header: title + big white search field (desktop uses the top bar)
+  const mobileHeader = (
+    <div className="md:hidden sticky top-0 z-10 -mx-4 px-4 pt-3 pb-3 bg-[#121212]">
+      {!query.trim() && (
+        <div className="flex items-center gap-3 mb-3.5">
+          <Avatar onClick={onOpenProfile} />
+          <h1 className="text-[22px] font-bold tracking-tight text-white">Search</h1>
+        </div>
+      )}
+      <div className="flex items-center gap-2.5 h-12 rounded-md bg-white px-3 text-black">
+        <SearchIcon size={22} strokeWidth={2.2} className="shrink-0" />
+        <input
+          type="search"
+          value={query}
+          onChange={(e) => onSelectQuery(e.target.value)}
+          placeholder="What do you want to listen to?"
+          enterKeyHint="search"
+          className="flex-1 min-w-0 bg-transparent text-[15px] font-medium placeholder-[#555] focus:outline-none"
+        />
+        {query && (
+          <button onClick={() => onSelectQuery('')} className="p-1 text-black/70" aria-label="Clear">
+            <X size={20} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+
   if (!query.trim()) {
     return (
-      <div className="px-6 pt-6 pb-14 select-none">
-        <div className="flex items-center justify-between mb-5">
+      <div className="px-4 md:px-6 pt-0 md:pt-6 pb-14 select-none">
+        {mobileHeader}
+        <div className="flex items-center justify-between mb-5 mt-2 md:mt-0">
           <div>
-            <h1 className="text-[24px] font-bold tracking-tight text-white">Search</h1>
+            <h1 className="hidden md:block text-[24px] font-bold tracking-tight text-white">Search</h1>
             <p className="text-[13px] text-[#8e8e8e] mt-1">
-              Type a song, artist, album, or paste any Spotify or YouTube link into the search bar above.
+              Search songs, artists and albums, or paste a Spotify or YouTube link.
             </p>
           </div>
           {recents.length > 0 && (
@@ -174,7 +205,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
               <span>Recent searches</span>
             </div>
 
-            <div className="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-5 xl:grid-cols-7 gap-5">
+            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-5 xl:grid-cols-7 gap-4 md:gap-5">
               {recents.map((item) => {
                 if (item.kind === 'artist') {
                   return (
@@ -321,7 +352,8 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
   }
 
   return (
-    <div className="px-6 pt-3 pb-14 select-none">
+    <div className="px-4 md:px-6 pt-0 md:pt-3 pb-14 select-none">
+      {mobileHeader}
       {loading && (
         <div className="flex items-center gap-2.5 text-[13px] text-[#8e8e8e] py-8">
           <Loader2 size={16} className="animate-spin text-white" />

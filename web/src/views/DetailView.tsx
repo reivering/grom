@@ -1,18 +1,20 @@
 import React, { useEffect, useState } from 'react';
-import { Heart, Loader2, Pin, Play, Shuffle, Trash2 } from 'lucide-react';
+import { ArrowLeft, Heart, Loader2, Pin, Play, Shuffle, Trash2 } from 'lucide-react';
 import { api, openArtistByName } from '../api';
 import { CoverArt } from '../components/CoverArt';
 import { TrackList } from '../components/TrackList';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { useCoverColor } from '../lib/coverColor';
 import type { AppView, LinkResource, PlaylistDetail, Track } from '../types';
 
 interface DetailViewProps {
   view: Extract<AppView, { kind: 'liked' | 'playlist' | 'album' | 'artist' }>;
   onNavigate: (view: AppView) => void;
+  onBack?: () => void;
 }
 
-export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
+export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack }) => {
   const {
     library,
     isAlbumSaved,
@@ -78,17 +80,43 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
     };
   }, [view]);
 
+  const headerColor = useCoverColor(
+    view.kind === 'liked'
+      ? null
+      : view.kind === 'playlist'
+        ? playlist?.cover_url
+        : resource?.cover_url
+  );
+
+  const backButton = onBack && (
+    <button
+      onClick={onBack}
+      className="md:hidden w-9 h-9 -ml-1 rounded-full bg-black/40 flex items-center justify-center text-white"
+      aria-label="Back"
+    >
+      <ArrowLeft size={22} />
+    </button>
+  );
+
   if (loading) {
     return (
-      <div className="px-6 py-12 flex items-center gap-2.5 text-[13px] text-[#8e8e8e]">
+      <div className="px-4 md:px-6 py-4 md:py-12 text-[13px] text-[#8e8e8e]">
+        <div className="mb-6">{backButton}</div>
+        <div className="flex items-center gap-2.5">
         <Loader2 size={16} className="animate-spin text-white" />
         <span>Loading…</span>
+        </div>
       </div>
     );
   }
 
   if (error) {
-    return <div className="px-6 py-12 text-[13px] text-white/75">{error}</div>;
+    return (
+      <div className="px-4 md:px-6 py-4 md:py-12 text-[13px] text-white/75">
+        <div className="mb-6">{backButton}</div>
+        {error}
+      </div>
+    );
   }
 
   let kindLabel = '';
@@ -141,8 +169,138 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
 
   return (
     <div className="px-4 md:px-6 pt-3 md:pt-4 pb-10 select-none">
-      {/* Frameless OLED header */}
-      <div className="flex flex-col items-center text-center sm:text-left sm:flex-row sm:items-end gap-4 sm:gap-6 pb-5 sm:pb-6 mb-5 sm:mb-6 border-b border-white/[0.1]">
+      {/* ---------- Phone header (Spotify-style) ---------- */}
+      <div className="md:hidden -mx-4 -mt-3 mb-2">
+        {isArtist ? (
+          <div className="relative h-[330px] overflow-hidden">
+            <CoverArt
+              src={coverUrl}
+              alt={title}
+              variant="artist"
+              className="absolute inset-0 w-full h-full rounded-none"
+              iconSize={64}
+            />
+            <div className="absolute inset-0 bg-gradient-to-b from-black/30 via-transparent to-[#121212]" />
+            <div className="absolute top-3 left-4">{backButton}</div>
+            <h1 className="absolute left-4 right-4 bottom-3 text-[42px] font-extrabold tracking-tight text-white leading-[1.05] line-clamp-2">
+              {title}
+            </h1>
+          </div>
+        ) : (
+          <div
+            className="px-4 pt-3 pb-1"
+            style={{
+              background:
+                view.kind === 'liked'
+                  ? 'linear-gradient(180deg, #4a3aa8 0%, #121212 100%)'
+                  : `linear-gradient(180deg, ${headerColor} 0%, #121212 100%)`,
+            }}
+          >
+            <div className="h-9">{backButton}</div>
+            <div className="flex justify-center pt-1 pb-5">
+              {view.kind === 'liked' ? (
+                <div className="w-[230px] h-[230px] rounded bg-gradient-to-br from-[#4a2fd6] to-[#9fd4d0] flex items-center justify-center shadow-[0_10px_40px_rgba(0,0,0,0.5)]">
+                  <Heart size={80} className="text-white" fill="currentColor" />
+                </div>
+              ) : (
+                <CoverArt
+                  src={coverUrl}
+                  alt={title}
+                  variant={view.kind === 'album' ? 'album' : 'track'}
+                  className="w-[230px] h-[230px] rounded shadow-[0_10px_40px_rgba(0,0,0,0.5)]"
+                  iconSize={64}
+                />
+              )}
+            </div>
+            <h1 className="text-[24px] font-bold tracking-tight text-white leading-tight">{title}</h1>
+          </div>
+        )}
+
+        <div className="px-4">
+          {subtitle && <div className="text-[13px] text-[#a7a7a7] mt-2">{kindLabel} • {subtitle}</div>}
+          <div className="flex items-center gap-1 mt-2">
+            {view.kind === 'artist' && resource && (
+              <button
+                onClick={() =>
+                  toggleSaveArtist({
+                    id: resource.id,
+                    name: resource.title,
+                    image_url: resource.cover_url,
+                    source: resource.source,
+                  })
+                }
+                className="h-8 px-4 rounded-full border border-white/50 text-[13px] font-semibold text-white mr-1"
+              >
+                {savedArtist ? 'Following' : 'Follow'}
+              </button>
+            )}
+            {view.kind === 'album' && resource && (
+              <button
+                onClick={() =>
+                  toggleSaveAlbum({
+                    id: resource.id,
+                    title: resource.title,
+                    artist: resource.subtitle || 'Unknown Artist',
+                    cover_url: resource.cover_url,
+                    source: resource.source,
+                    external_url: resource.external_url,
+                    tracks: resource.tracks,
+                  })
+                }
+                className="w-10 h-10 -ml-2 flex items-center justify-center text-white"
+                aria-label={savedAlbum ? 'Remove album' : 'Save album'}
+              >
+                <Heart size={26} fill={savedAlbum ? 'currentColor' : 'none'} strokeWidth={1.7} />
+              </button>
+            )}
+            {view.kind === 'playlist' && playlist && (
+              <>
+                <button
+                  onClick={async () => {
+                    await togglePinPlaylist(playlist.id);
+                    setPlaylist((p) => (p ? { ...p, pinned: !p.pinned } : p));
+                  }}
+                  className={`w-10 h-10 -ml-2 flex items-center justify-center ${playlist.pinned ? 'text-white' : 'text-[#a7a7a7]'}`}
+                  aria-label={playlist.pinned ? 'Unpin' : 'Pin'}
+                >
+                  <Pin size={22} className="rotate-45" fill={playlist.pinned ? 'currentColor' : 'none'} />
+                </button>
+                <button
+                  onClick={async () => {
+                    if (!window.confirm(`Delete "${playlist.title}"?`)) return;
+                    await deletePlaylist(playlist.id);
+                    onNavigate({ kind: 'home' });
+                  }}
+                  className="w-10 h-10 flex items-center justify-center text-[#a7a7a7]"
+                  aria-label="Delete playlist"
+                >
+                  <Trash2 size={21} />
+                </button>
+              </>
+            )}
+            <div className="flex-1" />
+            <button
+              onClick={() => playList(tracks, 0, true)}
+              disabled={tracks.length === 0}
+              className="w-11 h-11 flex items-center justify-center text-[#a7a7a7] disabled:opacity-30"
+              aria-label="Shuffle play"
+            >
+              <Shuffle size={24} />
+            </button>
+            <button
+              onClick={() => playList(tracks, 0, false)}
+              disabled={tracks.length === 0}
+              className="w-14 h-14 rounded-full bg-white text-black flex items-center justify-center active:scale-95 transition-transform disabled:opacity-30"
+              aria-label="Play"
+            >
+              <Play size={24} fill="currentColor" strokeWidth={0} className="ml-1" />
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {/* Frameless OLED header (desktop) */}
+      <div className="hidden md:flex flex-row items-end text-left gap-6 pb-6 mb-6 border-b border-white/[0.1]">
         {view.kind === 'liked' ? (
           <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-md bg-[#141414] border border-white/[0.08] flex items-center justify-center shrink-0">
             <Heart size={44} className="text-white" fill="currentColor" />
@@ -271,7 +429,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
 
       {view.kind === 'artist' && tracks.length > 0 && (
         <div className="mb-3 flex items-center justify-between">
-          <h2 className="text-[16px] font-bold text-white tracking-tight">Popular</h2>
+          <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight">Popular</h2>
         </div>
       )}
 
@@ -295,10 +453,10 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
       {/* Artist Discography (Albums, EPs, Singles) */}
       {view.kind === 'artist' && resource?.albums && resource.albums.length > 0 && (
         <section className="mt-10">
-          <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
+          <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight mb-4">
             Discography ({resource.albums.length})
           </h2>
-          <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+          <div className="shelf">
             {resource.albums.map((alb) => (
               <div
                 key={alb.id}
@@ -329,10 +487,10 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate }) => {
         resource?.related_artists &&
         resource.related_artists.length > 0 && (
           <section className="mt-10">
-            <h2 className="text-[16px] font-bold text-white tracking-tight mb-4">
+            <h2 className="text-[22px] md:text-[16px] font-bold text-white tracking-tight mb-4">
               Fans also like
             </h2>
-            <div className="grid grid-cols-3 sm:grid-cols-4 md:grid-cols-6 xl:grid-cols-8 gap-5">
+            <div className="shelf">
               {resource.related_artists.map((art) => (
                 <div
                   key={art.id}

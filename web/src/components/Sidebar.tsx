@@ -11,8 +11,7 @@ import {
   Pin,
   Plus,
   Search,
-  X,
-} from 'lucide-react';
+  X, HardDrive } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import type { AppView } from '../types';
 import { CoverArt } from './CoverArt';
@@ -291,6 +290,34 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 </div>
                 {!gridMode && <Pin size={12} className="text-[#666] shrink-0 rotate-45" />}
+              </button>
+            )}
+
+            {/* On-device local files (never uploaded) */}
+            {(!q || 'local files'.includes(q)) && (
+              <button
+                onClick={() => onNavigate({ kind: 'local' })}
+                className={
+                  gridMode
+                    ? `group flex flex-col gap-1.5 p-1.5 rounded text-left transition-colors ${
+                        view.kind === 'local' ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]'
+                      }`
+                    : `group flex items-center gap-3 px-1.5 py-1.5 rounded text-left transition-colors ${
+                        view.kind === 'local' ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]'
+                      }`
+                }
+              >
+                <div
+                  className={`${
+                    gridMode ? 'w-full aspect-square' : 'w-10 h-10'
+                  } rounded bg-gradient-to-br from-[#2f6f5e] to-[#123a30] flex items-center justify-center shrink-0`}
+                >
+                  <HardDrive size={gridMode ? 24 : 16} className="text-white" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium text-white truncate">Local files</div>
+                  <div className="text-[11px] text-[#8e8e8e] truncate">On this device only</div>
+                </div>
               </button>
             )}
 

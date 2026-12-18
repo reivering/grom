@@ -105,6 +105,16 @@ jobs:
           bun install
           bun run build
 
+      - name: Restore stable signing key
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+        run: |
+          if [ -n "$ANDROID_KEYSTORE_B64" ]; then
+            echo "$ANDROID_KEYSTORE_B64" | base64 -d > android/debug.keystore
+          else
+            echo "::warning::ANDROID_KEYSTORE_B64 not set; APK will be signed with a throwaway key"
+          fi
+
       - name: Build signed APK
         run: |
           chmod +x android/build-apk.sh

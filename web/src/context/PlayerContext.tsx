@@ -1,6 +1,7 @@
 import Hls from 'hls.js';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { api, buildHlsUrl, buildStreamUrl } from '../api';
+import { getDeviceAudioUrl, isDeviceTrack } from '../lib/localFiles';
 import { formatCodecBadge } from '../lib/format';
 import type { Track } from '../types';
 import { useLibrary } from './LibraryContext';
@@ -89,6 +90,31 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       if (hlsRef.current) {
         hlsRef.current.destroy();
         hlsRef.current = null;
+      }
+
+      // On-device files: play straight from local storage, never touch the server.
+      if (isDeviceTrack(track)) {
+        audio.removeAttribute('src');
+        void getDeviceAudioUrl(track.id).then((url) => {
+          if (!url) {
+            setError('File no longer on this device');
+            setIsBuffering(false);
+            return;
+          }
+          audio.src = url;
+          audio.load();
+          audio
+            .play()
+            .then(() => setIsPlaying(true))
+            .catch((err) => {
+              if (err?.name !== 'AbortError') {
+                setError('Failed to play local file');
+                setIsPlaying(false);
+                setIsBuffering(false);
+              }
+            });
+        });
+        return;
       }
 
       // Kick off preresolve in parallel to grab real codec metadata
@@ -182,7 +208,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Pre-resolve next track AND auto-populate similar tracks when nearing end of queue
   useEffect(() => {
     const nextIdx = currentIndex + 1;
-    if (nextIdx >= 0 && nextIdx < queue.length) {
+    if (nextIdx >= 0 && nextIdx < queue.length && !isDeviceTrack(queue[nextIdx])) {
       api.preresolve(queue[nextIdx]).catch(() => {});
     }
     if (

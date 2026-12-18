@@ -182,6 +182,8 @@ export async function openArtistByName(
 export function getTrackCoverUrl(track?: Track | null): string | null {
   if (!track) return null;
   if (track.cover_url) return track.cover_url;
+  // On-device files never ask the server for anything
+  if (track.source === 'device') return null;
   const params = new URLSearchParams();
   if (track.id) params.set('id', track.id);
   if (track.spotify_id) params.set('spotify_id', track.spotify_id);

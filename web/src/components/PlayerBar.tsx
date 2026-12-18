@@ -75,69 +75,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
 
   return (
     <>
-      {/* Mobile Mini-Player (hidden on md+) */}
-      {currentTrack && (
-        <div
-          onClick={onOpenFullscreen}
-          className="md:hidden relative shrink-0 h-[62px] bg-[#0e0e10] border-t border-white/[0.1] px-3 flex items-center gap-3 select-none z-30 active:bg-[#16161a]"
-        >
-          {/* Thin top progress hairline */}
-          <div className="absolute top-0 left-0 right-0 h-[2px] bg-white/[0.12]">
-            <div
-              className="h-full bg-white transition-[width] duration-200"
-              style={{ width: `${progressPct}%` }}
-            />
-          </div>
-
-          <CoverArt
-            src={getTrackCoverUrl(currentTrack)}
-            alt={currentTrack.title}
-            className="w-11 h-11 rounded shrink-0"
-          />
-
-          <div className="min-w-0 flex-1">
-            <div className="text-[13px] font-semibold text-white truncate leading-tight">
-              {currentTrack.title}
-            </div>
-            <div className="text-[11px] text-[#9a9a9a] truncate mt-0.5">
-              {error ? (
-                <span className="text-red-400">{error}</span>
-              ) : (
-                <ArtistLinks artist={currentTrack.artist} onArtistClick={onArtistClick} />
-              )}
-            </div>
-          </div>
-
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              toggleLike(currentTrack);
-            }}
-            className={`p-2 shrink-0 ${liked ? 'text-white' : 'text-[#8e8e8e]'}`}
-            aria-label="Like"
-          >
-            <Heart size={18} fill={liked ? 'currentColor' : 'none'} strokeWidth={1.8} />
-          </button>
-
-          <button
-            onClick={(e) => {
-              e.stopPropagation();
-              togglePlay();
-            }}
-            className="p-2 shrink-0 text-white"
-            aria-label={isPlaying ? 'Pause' : 'Play'}
-          >
-            {isBuffering ? (
-              <Loader2 size={20} className="animate-spin" />
-            ) : isPlaying ? (
-              <Pause size={21} fill="currentColor" strokeWidth={1.5} />
-            ) : (
-              <Play size={21} fill="currentColor" strokeWidth={1.5} />
-            )}
-          </button>
-        </div>
-      )}
-
+      {/* Mobile floating mini-player lives in MiniPlayer.tsx */}
       {/* Desktop Player Bar (hidden on mobile) */}
       <footer className="hidden md:flex h-[78px] shrink-0 bg-black border-t border-white/[0.15] px-4 items-center justify-between select-none z-30">
       {/* Left: Now Playing track */}
