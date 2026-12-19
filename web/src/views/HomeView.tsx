@@ -5,7 +5,7 @@ import { ArtistLinks } from '../components/ArtistLinks';
 import { CardPlayButton } from '../components/CardPlayButton';
 import { CoverArt } from '../components/CoverArt';
 import { Avatar } from '../components/ProfileSheet';
-import { prewarmHandlers } from '../lib/prewarm';
+import { prewarmHandlers, prewarmMany } from '../lib/prewarm';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { getTimeGreeting } from '../lib/format';
@@ -26,6 +26,15 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
   const { playTrack, playList } = usePlayer();
   const [discovery, setDiscovery] = useState<DiscoveryResponse | null>(null);
   const [refreshingDiscovery, setRefreshingDiscovery] = useState(false);
+
+  // Prepare every song shown on Home so any card starts instantly.
+  useEffect(() => {
+    prewarmMany([
+      ...library.recently_played.slice(0, 16),
+      ...(discovery?.made_for_you.slice(0, 8) ?? []),
+      ...(discovery?.because_you_like?.tracks.slice(0, 8) ?? []),
+    ]);
+  }, [library.recently_played, discovery]);
 
   const loadDiscovery = useCallback(async (force = false) => {
     if (force) setRefreshingDiscovery(true);

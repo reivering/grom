@@ -203,6 +203,11 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_play_history_played_at ON play_history(played_at DESC);
 
+            CREATE TABLE IF NOT EXISTS track_matches (
+                match_key TEXT PRIMARY KEY,
+                video_id TEXT NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS artwork_cache (
                 track_key TEXT PRIMARY KEY,
                 cover_url TEXT NOT NULL
@@ -427,6 +432,35 @@ impl Database {
         conn.execute(
             "UPDATE users SET onboarding_completed = 1 WHERE id = ?1",
             params![user_id],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// YouTube video previously matched for a song, so later plays skip the search.
+    pub fn get_track_match(&self, key: &str) -> Result<Option<String>, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.query_row(
+            "SELECT video_id FROM track_matches WHERE match_key = ?1",
+            params![key],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn save_track_match(&self, key: &str, video_id: &str) -> Result<(), AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute(
+            "INSERT INTO track_matches (match_key, video_id) VALUES (?1, ?2)
+             ON CONFLICT(match_key) DO UPDATE SET video_id = excluded.video_id",
+            params![key, video_id],
         )
         .map_err(db_err)?;
         Ok(())

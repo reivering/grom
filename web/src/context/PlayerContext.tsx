@@ -1,5 +1,6 @@
 import Hls from 'hls.js';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import { prewarmTrack } from '../lib/prewarm';
 import { api, buildHlsUrl, buildStreamUrl } from '../api';
 import { getDeviceAudioUrl, isDeviceTrack } from '../lib/localFiles';
 import { formatCodecBadge } from '../lib/format';
@@ -311,9 +312,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Pre-resolve next track AND auto-populate similar tracks when nearing end of queue
   useEffect(() => {
-    const nextIdx = currentIndex + 1;
-    if (nextIdx >= 0 && nextIdx < queue.length && !isDeviceTrack(queue[nextIdx])) {
-      api.preresolve(queue[nextIdx]).catch(() => {});
+    // Next few songs (and the previous one) so skipping either way is instant.
+    if (currentIndex >= 0) {
+      for (const i of [currentIndex + 1, currentIndex + 2, currentIndex + 3, currentIndex - 1]) {
+        if (i >= 0 && i < queue.length) prewarmTrack(queue[i]);
+      }
     }
     if (
       autoplay &&

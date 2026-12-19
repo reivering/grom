@@ -384,6 +384,21 @@ export const api = {
       }
     ),
 
+  /** Prepare several tracks in the background; the server returns immediately. */
+  warm: (tracks: Track[]) =>
+    request<void>('/api/stream/warm', {
+      method: 'POST',
+      body: JSON.stringify({
+        tracks: tracks.map((track) => ({
+          id: track.id,
+          title: track.title,
+          artist: track.artist,
+          duration: track.duration_sec ?? undefined,
+          youtube_id: track.youtube_id ?? undefined,
+        })),
+      }),
+    }),
+
   getLyrics: (track: Track) => {
     const params = new URLSearchParams({
       title: track.title,

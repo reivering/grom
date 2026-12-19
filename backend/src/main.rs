@@ -106,6 +106,7 @@ async fn main() {
         )
         .route("/stream", get(routes::stream::stream_audio))
         .route("/stream/preresolve", post(routes::stream::preresolve))
+        .route("/stream/warm", post(routes::stream::warm))
         .route("/hls/playlist.m3u8", get(routes::stream::hls_playlist))
         .route("/hls/seg", get(routes::stream::hls_segment))
         .route("/artwork", get(routes::artwork::get_artwork))

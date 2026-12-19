@@ -94,10 +94,25 @@ async fn resolve_direct(
         state.innertube.get_direct_audio(yt_id).await?
     } else {
         let artist = params.artist.as_deref().unwrap_or("");
-        state
-            .innertube
-            .resolve_playable_audio(artist, &params.title, params.duration)
-            .await?
+        // A song we've matched before: skip the search and go straight to its video.
+        let mkey = match_key(artist, &params.title);
+        let remembered = match state.db.get_track_match(&mkey).ok().flatten() {
+            Some(vid) => state.innertube.get_direct_audio(&vid).await.ok(),
+            None => None,
+        };
+        match remembered {
+            Some(direct) => direct,
+            None => {
+                let direct = state
+                    .innertube
+                    .resolve_playable_audio(artist, &params.title, params.duration)
+                    .await?;
+                if let Err(e) = state.db.save_track_match(&mkey, &direct.youtube_id) {
+                    tracing::warn!(error = %e, "failed to remember track match");
+                }
+                direct
+            }
+        }
     };
     let ttl = Duration::from_secs(state.config.stream_url_ttl_secs);
     {
@@ -154,7 +169,72 @@ async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream
         && entry.stream.url == resolved.url
     {
         entry.head = Some(body);
+    } else {
+        return;
     }
+    // Bound memory: keep heads for at most MAX_HEADS tracks, dropping the oldest first.
+    let mut with_head: Vec<(Instant, String)> = cache
+        .iter()
+        .filter(|(k, e)| e.head.is_some() && **k != key)
+        .map(|(k, e)| (e.expires_at, k.clone()))
+        .collect();
+    if with_head.len() >= MAX_HEADS {
+        with_head.sort();
+        for (_, k) in with_head.into_iter().take(64) {
+            if let Some(e) = cache.get_mut(&k) {
+                e.head = None;
+            }
+        }
+    }
+}
+
+/// At most this many tracks keep their first bytes in memory (~256 KB each).
+const MAX_HEADS: usize = 400;
+
+fn match_key(artist: &str, title: &str) -> String {
+    format!(
+        "{}\u{1f}{}",
+        artist.trim().to_lowercase(),
+        title.trim().to_lowercase()
+    )
+}
+
+#[derive(Deserialize)]
+pub struct WarmRequest {
+    pub tracks: Vec<StreamParams>,
+}
+
+/// Prepare a batch of tracks in the background (e.g. the ones visible on screen) so
+/// tapping any of them starts instantly. Returns immediately. A newer batch replaces
+/// whatever an older one still had waiting, so the songs on screen now go first.
+pub async fn warm(
+    State(state): State<AppState>,
+    Json(req): Json<WarmRequest>,
+) -> StatusCode {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static LIMIT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
+    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    let limit = LIMIT
+        .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(6)))
+        .clone();
+    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    for params in req.tracks.into_iter().take(60) {
+        let state = state.clone();
+        let limit = limit.clone();
+        tokio::spawn(async move {
+            let Ok(permit) = limit.acquire_owned().await else { return };
+            if GENERATION.load(Ordering::SeqCst) != generation {
+                return; // superseded by a newer batch
+            }
+            let key = params.cache_key();
+            let resolved = resolve_direct(&state, &params, false).await;
+            drop(permit); // the first-bytes download goes to a different host
+            if let Ok((resolved, _)) = resolved {
+                prefetch_head(state, key, resolved).await;
+            }
+        });
+    }
+    StatusCode::ACCEPTED
 }
 
 pub async fn preresolve(

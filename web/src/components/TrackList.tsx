@@ -1,9 +1,9 @@
-import React, { useMemo, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plus, Trash2, User } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
-import { prewarmHandlers } from '../lib/prewarm';
+import { observeVisibleTracks, prewarmHandlers } from '../lib/prewarm';
 import { formatTime } from '../lib/format';
 import { useBackLayer } from '../lib/backStack';
 import { isDeviceTrack } from '../lib/localFiles';
@@ -61,6 +61,7 @@ const TrackRow = React.memo(function TrackRow({
 }: TrackRowProps) {
   return (
     <div
+      data-warm-idx={idx}
       {...prewarmHandlers(track)}
       onClick={() => {
         if (typeof window !== 'undefined' && window.innerWidth < 768) {
@@ -279,6 +280,15 @@ export const TrackList: React.FC<TrackListProps> = ({
     [!!onArtistClick]
   );
 
+  // Prepare the songs that are on screen so tapping any of them starts instantly.
+  const rowsRef = useRef<HTMLDivElement>(null);
+  const hasTracks = tracks.length > 0;
+  useEffect(() => {
+    const el = rowsRef.current;
+    if (!el || typeof IntersectionObserver === 'undefined') return;
+    return observeVisibleTracks(el, () => latest.current.tracks);
+  }, [hasTracks]);
+
   if (tracks.length === 0) {
     return (
       <div className="py-12 text-[13px] text-[#777]">
@@ -306,7 +316,7 @@ export const TrackList: React.FC<TrackListProps> = ({
       </div>
 
       {/* Rows */}
-      <div className="flex flex-col">
+      <div ref={rowsRef} className="flex flex-col">
         {tracks.map((track, idx) => {
           const isCurrent = currentTrack?.id === track.id;
           return (
