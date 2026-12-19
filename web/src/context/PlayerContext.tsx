@@ -217,6 +217,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (hls) {
             hls.startLoad(at);
             startPlayback();
+          } else if (!r.recorded && r.attempts === 1 && Hls.isSupported()) {
+            // Direct stream never started: try the HLS route once before retrying direct.
+            attachHls();
           } else {
             attachDirect(at);
           }
@@ -224,8 +227,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
       recoverRef.current = scheduleRecovery;
 
-      const hlsUrl = buildHlsUrl(track);
-      if (Hls.isSupported()) {
+      // HLS (proxied segments) — backup route if the direct stream can't start.
+      const attachHls = () => {
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
@@ -246,7 +249,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           },
         });
         hlsRef.current = hls;
-        hls.loadSource(hlsUrl);
+        hls.loadSource(buildHlsUrl(track));
         hls.attachMedia(audio);
         hls.on(Hls.Events.MANIFEST_PARSED, () => {
           startPlayback();
@@ -269,13 +272,11 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
             attachDirect(audio.currentTime || resumeAtRef.current);
           }
         });
-      } else if (audio.canPlayType('application/vnd.apple.mpegurl')) {
-        audio.src = hlsUrl;
-        audio.load();
-        startPlayback();
-      } else {
-        attachDirect(0);
-      }
+      };
+
+      // Direct stream first: one request, and starts in tens of ms when the server
+      // already resolved the track (preresolve on touch/hover, or the next-up track).
+      attachDirect(0);
     },
     [recordPlay]
   );

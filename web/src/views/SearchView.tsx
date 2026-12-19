@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Check, Clock, Loader2, Play, Plus, Search as SearchIcon, X } from 'lucide-react';
 import { api, getTrackCoverUrl, openArtistByName } from '../api';
 import { ArtistLinks } from '../components/ArtistLinks';
+import { CardPlayButton } from '../components/CardPlayButton';
 import { CoverArt } from '../components/CoverArt';
 import { Avatar } from '../components/ProfileSheet';
 import { TrackList } from '../components/TrackList';
@@ -316,16 +317,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
                         </div>
                       )}
                       {t && (
-                        <button
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            playTrack(t);
-                          }}
-                          title={`Play ${t.title}`}
-                          className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-white text-black flex items-center justify-center opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all shadow-xl"
-                        >
-                          <Play size={15} fill="currentColor" className="ml-0.5" />
-                        </button>
+                        <CardPlayButton track={t} onPlay={() => playTrack(t)} />
                       )}
                     </div>
                     <div className="text-[13px] font-semibold text-white truncate">

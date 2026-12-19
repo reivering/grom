@@ -39,6 +39,9 @@ pub struct AppState {
     pub spotify: SpotifyResolver,
     pub ytdlp: YtDlpProvider,
     pub stream_cache: Arc<RwLock<HashMap<String, CachedStream>>>,
+    /// Per-track lock so a preresolve and the stream request for the same song share
+    /// one upstream lookup instead of racing two.
+    pub resolve_locks: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
     pub discovery_cache: Arc<RwLock<HashMap<String, CachedDiscovery>>>,
 }
 
@@ -75,6 +78,7 @@ async fn main() {
         spotify,
         ytdlp,
         stream_cache: Arc::new(RwLock::new(HashMap::new())),
+        resolve_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
         discovery_cache: Arc::new(RwLock::new(HashMap::new())),
     };
 

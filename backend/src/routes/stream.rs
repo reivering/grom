@@ -1,6 +1,6 @@
 use axum::{
     Json,
-    body::Body,
+    body::{Body, Bytes},
     extract::{Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
@@ -9,7 +9,7 @@ use futures_util::TryStreamExt;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::OnceLock,
+    sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -24,7 +24,13 @@ use crate::{
 pub struct CachedStream {
     pub stream: DirectAudioStream,
     pub expires_at: Instant,
+    /// First bytes of the audio, prefetched on preresolve so playback can start without
+    /// waiting on the upstream CDN (which often takes several hundred ms to respond).
+    pub head: Option<Bytes>,
 }
+
+/// ~15 s of audio at typical bitrates: enough to start instantly while the rest streams.
+const HEAD_BYTES: u64 = 256 * 1024;
 
 #[derive(Deserialize)]
 pub struct StreamParams {
@@ -61,13 +67,27 @@ async fn resolve_direct(
 ) -> Result<(DirectAudioStream, bool), AppError> {
     let key = params.cache_key();
 
-    if !force_refresh {
+    let cached = || async {
         let cache = state.stream_cache.read().await;
-        if let Some(entry) = cache.get(&key)
-            && entry.expires_at > Instant::now()
-        {
-            return Ok((entry.stream.clone(), true));
-        }
+        cache
+            .get(&key)
+            .filter(|e| e.expires_at > Instant::now())
+            .map(|e| e.stream.clone())
+    };
+
+    if !force_refresh && let Some(hit) = cached().await {
+        return Ok((hit, true));
+    }
+
+    // Wait for any in-flight lookup of the same track, then re-check the cache.
+    let lock = {
+        let mut locks = state.resolve_locks.lock().expect("resolve_locks poisoned");
+        locks.retain(|_, l| Arc::strong_count(l) > 1);
+        locks.entry(key.clone()).or_default().clone()
+    };
+    let _guard = lock.lock().await;
+    if !force_refresh && let Some(hit) = cached().await {
+        return Ok((hit, true));
     }
 
     let direct = if let Some(yt_id) = params.youtube_id.as_ref().filter(|s| !s.is_empty()) {
@@ -87,11 +107,54 @@ async fn resolve_direct(
             CachedStream {
                 stream: direct.clone(),
                 expires_at: Instant::now() + ttl,
+                head: None,
             },
         );
     }
 
     Ok((direct, false))
+}
+
+async fn cached_head(state: &AppState, key: &str, url: &str) -> Option<Bytes> {
+    let cache = state.stream_cache.read().await;
+    cache
+        .get(key)
+        .filter(|e| e.stream.url == url && e.expires_at > Instant::now())
+        .and_then(|e| e.head.clone())
+}
+
+/// Download and remember the first HEAD_BYTES of a resolved track.
+async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream) {
+    if cached_head(&state, &key, &resolved.url).await.is_some() {
+        return;
+    }
+    let end = match resolved.content_length {
+        Some(total) if total > 0 => HEAD_BYTES.min(total) - 1,
+        _ => return,
+    };
+    let Ok(resp) = state
+        .http
+        .get(&resolved.url)
+        .header(header::USER_AGENT, &resolved.user_agent)
+        .header(header::RANGE, format!("bytes=0-{end}"))
+        .send()
+        .await
+    else {
+        return;
+    };
+    if resp.status() != StatusCode::PARTIAL_CONTENT {
+        return;
+    }
+    let Ok(body) = resp.bytes().await else { return };
+    if body.len() as u64 != end + 1 {
+        return;
+    }
+    let mut cache = state.stream_cache.write().await;
+    if let Some(entry) = cache.get_mut(&key)
+        && entry.stream.url == resolved.url
+    {
+        entry.head = Some(body);
+    }
 }
 
 pub async fn preresolve(
@@ -100,6 +163,7 @@ pub async fn preresolve(
 ) -> Result<Json<PreResolveResponse>, AppError> {
     let key = params.cache_key();
     let (resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+    tokio::spawn(prefetch_head(state.clone(), key.clone(), resolved.clone()));
     Ok(Json(PreResolveResponse {
         cache_key: key,
         cached: was_cached,
@@ -114,6 +178,28 @@ pub async fn stream_audio(
     req_headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let (mut resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+
+    // Start of the song and we already hold its first bytes: answer immediately.
+    let wants_start = req_headers
+        .get(header::RANGE)
+        .and_then(|v| v.to_str().ok())
+        .map(|r| r.trim() == "bytes=0-" || r.trim().starts_with("bytes=0-"))
+        .unwrap_or(true);
+    if wants_start
+        && let Some(total) = resolved.content_length
+        && let Some(head) = cached_head(&state, &params.cache_key(), &resolved.url).await
+    {
+        let len = head.len() as u64;
+        return Response::builder()
+            .status(StatusCode::PARTIAL_CONTENT)
+            .header(header::CONTENT_TYPE, resolved.content_type.as_str())
+            .header(header::ACCEPT_RANGES, "bytes")
+            .header(header::CACHE_CONTROL, "no-store")
+            .header(header::CONTENT_LENGTH, len)
+            .header(header::CONTENT_RANGE, format!("bytes 0-{}/{total}", len - 1))
+            .body(Body::from(head))
+            .map_err(|e| AppError::Internal(e.to_string()));
+    }
 
     let mut upstream = fetch_upstream(&state, &resolved, &req_headers).await?;
 

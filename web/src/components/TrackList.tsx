@@ -1,8 +1,9 @@
-import React, { useState } from 'react';
+import React, { useMemo, useRef, useState } from 'react';
 import { Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plus, Trash2, User } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { prewarmHandlers } from '../lib/prewarm';
 import { formatTime } from '../lib/format';
 import { useBackLayer } from '../lib/backStack';
 import { isDeviceTrack } from '../lib/localFiles';
@@ -19,6 +20,221 @@ interface TrackListProps {
   onArtistClick?: (artistName: string) => void;
 }
 
+interface RowActions {
+  play: (idx: number) => void;
+  toggle: () => void;
+  like: (t: Track) => void;
+  enqueue: (t: Track) => void;
+  addToPlaylist: (playlistId: string, t: Track) => Promise<unknown> | void;
+  remove: (id: string) => void;
+  menu: (key: string | null) => void;
+  sheet: (t: Track) => void;
+  artistClick?: (name: string) => void;
+}
+
+interface TrackRowProps {
+  track: Track;
+  idx: number;
+  isCurrent: boolean;
+  playingNow: boolean;
+  liked: boolean;
+  menuOpen: boolean;
+  showAlbum: boolean;
+  showCover: boolean;
+  canRemove: boolean;
+  playlists: { id: string; title: string }[];
+  a: RowActions;
+}
+
+const TrackRow = React.memo(function TrackRow({
+  track,
+  idx,
+  isCurrent,
+  playingNow,
+  liked,
+  menuOpen,
+  showAlbum,
+  showCover,
+  canRemove,
+  playlists,
+  a,
+}: TrackRowProps) {
+  return (
+    <div
+      {...prewarmHandlers(track)}
+      onClick={() => {
+        if (typeof window !== 'undefined' && window.innerWidth < 768) {
+          if (isCurrent) a.toggle();
+          else a.play(idx);
+        }
+      }}
+      onDoubleClick={() => a.play(idx)}
+      // Skip layout/paint for off-screen rows (big win for 1000+ song lists on phones).
+      // Off while the dropdown is open, since this containment would clip it.
+      style={menuOpen ? undefined : { contentVisibility: 'auto', containIntrinsicSize: 'auto 64px' }}
+      className={`group relative flex items-center gap-3 px-2 py-2 md:grid md:gap-4 md:px-3 rounded transition-colors hover:bg-white/[0.06] active:bg-white/[0.08] ${
+        isCurrent ? 'bg-white/[0.05]' : ''
+      } ${
+        showAlbum
+          ? 'md:grid-cols-[28px_minmax(0,4fr)_minmax(0,2.2fr)_110px]'
+          : 'md:grid-cols-[28px_minmax(0,1fr)_110px]'
+      }`}
+    >
+      {/* Index / Playing equalizer / Play-Pause button on hover (desktop only) */}
+      <div className="hidden md:flex items-center justify-end text-[13px] tabular-nums">
+        <span
+          className={`group-hover:hidden flex items-center justify-end ${
+            isCurrent ? 'text-white font-semibold' : 'text-[#777]'
+          }`}
+        >
+          {playingNow ? (
+            <span className="grom-eq" aria-label="Playing">
+              <span />
+              <span />
+              <span />
+            </span>
+          ) : (
+            idx + 1
+          )}
+        </span>
+        <button
+          onClick={() => (isCurrent ? a.toggle() : a.play(idx))}
+          className="hidden group-hover:flex items-center justify-center text-white"
+          title={playingNow ? 'Pause' : 'Play'}
+        >
+          {playingNow ? (
+            <Pause size={14} fill="currentColor" />
+          ) : (
+            <Play size={14} fill="currentColor" />
+          )}
+        </button>
+      </div>
+
+      {/* Cover + Title + Artist */}
+      <div className="flex items-center gap-3 min-w-0 flex-1">
+        {showCover && (
+          <CoverArt
+            src={getTrackCoverUrl(track)}
+            alt={track.title}
+            className="w-12 h-12 md:w-10 md:h-10 rounded-sm md:rounded shrink-0"
+          />
+        )}
+        <div className="min-w-0 flex-1">
+          <div
+            className={`text-[15px] md:text-[13px] truncate ${
+              isCurrent ? 'text-white font-semibold' : 'text-white font-medium'
+            }`}
+          >
+            {track.title}
+          </div>
+          <div className="text-[13px] md:text-[12px] text-[#a7a7a7] md:text-[#8e8e8e] truncate mt-0.5 md:mt-0">
+            <ArtistLinks artist={track.artist} onArtistClick={a.artistClick} />
+          </div>
+        </div>
+      </div>
+
+      {/* Album (desktop only) */}
+      {showAlbum && (
+        <div className="hidden md:block text-[12px] text-[#8e8e8e] truncate">
+          {track.album || '—'}
+        </div>
+      )}
+
+      {/* Actions + Duration */}
+      <div className="flex items-center justify-end gap-1.5 md:gap-2 shrink-0">
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            a.like(track);
+          }}
+          title={liked ? 'Unlike' : 'Like'}
+          className={`hidden md:inline-flex p-1 transition-opacity ${
+            liked
+              ? 'text-white opacity-100'
+              : 'text-[#8e8e8e] hover:text-white md:opacity-0 md:group-hover:opacity-100'
+          }`}
+        >
+          <Heart size={15} className="md:w-3.5 md:h-3.5" fill={liked ? 'currentColor' : 'none'} />
+        </button>
+
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            a.enqueue(track);
+          }}
+          title="Add to queue"
+          className="hidden md:inline-flex p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+        >
+          <ListPlus size={14} />
+        </button>
+
+        {playlists.length > 0 && (
+          <div className="hidden md:block relative">
+            <button
+              onClick={(e) => {
+                e.stopPropagation();
+                a.menu(menuOpen ? null : `${track.id}-${idx}`);
+              }}
+              title="Add to playlist"
+              className="p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+            >
+              <Plus size={14} />
+            </button>
+            {menuOpen && (
+              <div className="absolute right-0 mt-1 w-48 bg-[#0b0b0b] border border-white/15 rounded-md py-1 shadow-2xl z-40">
+                <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-[#777]">
+                  Add to playlist
+                </div>
+                {playlists.map((pl) => (
+                  <button
+                    key={pl.id}
+                    onClick={async (e) => {
+                      e.stopPropagation();
+                      a.menu(null);
+                      await a.addToPlaylist(pl.id, track);
+                    }}
+                    className="w-full text-left px-2.5 py-1.5 text-[12px] text-white/90 hover:bg-white/10 truncate"
+                  >
+                    {pl.title}
+                  </button>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+
+        {canRemove && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              a.remove(track.id);
+            }}
+            title="Remove from playlist"
+            className="hidden md:inline-flex p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+          >
+            <Trash2 size={13} />
+          </button>
+        )}
+
+        <button
+          onClick={(e) => {
+            e.stopPropagation();
+            a.sheet(track);
+          }}
+          className="md:hidden w-9 h-9 -mr-1 flex items-center justify-center text-[#a7a7a7]"
+          aria-label="More options"
+        >
+          <MoreVertical size={20} />
+        </button>
+
+        <span className="hidden md:inline text-[12px] text-[#777] tabular-nums w-10 text-right">
+          {formatTime(track.duration_sec)}
+        </span>
+      </div>
+    </div>
+  );
+});
+
 export const TrackList: React.FC<TrackListProps> = ({
   tracks,
   showAlbum = true,
@@ -33,6 +249,35 @@ export const TrackList: React.FC<TrackListProps> = ({
   const [sheetTrack, setSheetTrack] = useState<Track | null>(null);
   const [sheetPlaylists, setSheetPlaylists] = useState(false);
   useBackLayer(!!sheetTrack, () => (sheetPlaylists ? setSheetPlaylists(false) : setSheetTrack(null)));
+
+  // Stable callbacks for memoized rows (they read the latest props/state through a ref), so a
+  // 1000-song list doesn't re-render every row on each player tick or when a song starts.
+  const latest = useRef({ tracks, singleTrackPlay, playTrack, togglePlay, enqueue, toggleLike, addTrackToPlaylist, onRemoveTrack, onArtistClick });
+  latest.current = { tracks, singleTrackPlay, playTrack, togglePlay, enqueue, toggleLike, addTrackToPlaylist, onRemoveTrack, onArtistClick };
+  const actions = useMemo<RowActions>(
+    () => ({
+      play: (idx) => {
+        const l = latest.current;
+        const t = l.tracks[idx];
+        if (!t) return;
+        if (l.singleTrackPlay) l.playTrack(t);
+        else l.playTrack(t, l.tracks, idx);
+      },
+      toggle: () => latest.current.togglePlay(),
+      like: (t) => void latest.current.toggleLike(t),
+      enqueue: (t) => latest.current.enqueue(t),
+      addToPlaylist: (id, t) => latest.current.addTrackToPlaylist(id, t),
+      remove: (id) => latest.current.onRemoveTrack?.(id),
+      menu: (key) => setMenuTrackId(key),
+      sheet: (t) => {
+        setSheetPlaylists(false);
+        setSheetTrack(t);
+      },
+      artistClick: onArtistClick ? (name) => latest.current.onArtistClick?.(name) : undefined,
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [!!onArtistClick]
+  );
 
   if (tracks.length === 0) {
     return (
@@ -64,189 +309,21 @@ export const TrackList: React.FC<TrackListProps> = ({
       <div className="flex flex-col">
         {tracks.map((track, idx) => {
           const isCurrent = currentTrack?.id === track.id;
-          const liked = isLiked(track.id);
-          const menuOpen = menuTrackId === `${track.id}-${idx}`;
-
           return (
-            <div
+            <TrackRow
               key={`${track.id}-${idx}`}
-              onClick={() => {
-                if (typeof window !== 'undefined' && window.innerWidth < 768) {
-                  if (isCurrent) togglePlay();
-                  else if (singleTrackPlay) playTrack(track);
-                  else playTrack(track, tracks, idx);
-                }
-              }}
-              onDoubleClick={() =>
-                singleTrackPlay ? playTrack(track) : playTrack(track, tracks, idx)
-              }
-              className={`group relative flex items-center gap-3 px-2 py-2 md:grid md:gap-4 md:px-3 rounded transition-colors hover:bg-white/[0.06] active:bg-white/[0.08] ${
-                isCurrent ? 'bg-white/[0.05]' : ''
-              } ${
-                showAlbum
-                  ? 'md:grid-cols-[28px_minmax(0,4fr)_minmax(0,2.2fr)_110px]'
-                  : 'md:grid-cols-[28px_minmax(0,1fr)_110px]'
-              }`}
-            >
-              {/* Index / Playing equalizer / Play-Pause button on hover (desktop only) */}
-              <div className="hidden md:flex items-center justify-end text-[13px] tabular-nums">
-                <span
-                  className={`group-hover:hidden flex items-center justify-end ${
-                    isCurrent ? 'text-white font-semibold' : 'text-[#777]'
-                  }`}
-                >
-                  {isCurrent && isPlaying ? (
-                    <span className="grom-eq" aria-label="Playing">
-                      <span />
-                      <span />
-                      <span />
-                    </span>
-                  ) : (
-                    idx + 1
-                  )}
-                </span>
-                <button
-                  onClick={() =>
-                    isCurrent
-                      ? togglePlay()
-                      : singleTrackPlay
-                        ? playTrack(track)
-                        : playTrack(track, tracks, idx)
-                  }
-                  className="hidden group-hover:flex items-center justify-center text-white"
-                  title={isCurrent && isPlaying ? 'Pause' : 'Play'}
-                >
-                  {isCurrent && isPlaying ? (
-                    <Pause size={14} fill="currentColor" />
-                  ) : (
-                    <Play size={14} fill="currentColor" />
-                  )}
-                </button>
-              </div>
-
-              {/* Cover + Title + Artist */}
-              <div className="flex items-center gap-3 min-w-0 flex-1">
-                {showCover && (
-                  <CoverArt
-                    src={getTrackCoverUrl(track)}
-                    alt={track.title}
-                    className="w-12 h-12 md:w-10 md:h-10 rounded-sm md:rounded shrink-0"
-                  />
-                )}
-                <div className="min-w-0 flex-1">
-                  <div
-                    className={`text-[15px] md:text-[13px] truncate ${
-                      isCurrent ? 'text-white font-semibold' : 'text-white font-medium'
-                    }`}
-                  >
-                    {track.title}
-                  </div>
-                  <div className="text-[13px] md:text-[12px] text-[#a7a7a7] md:text-[#8e8e8e] truncate mt-0.5 md:mt-0">
-                    <ArtistLinks artist={track.artist} onArtistClick={onArtistClick} />
-                  </div>
-                </div>
-              </div>
-
-              {/* Album (desktop only) */}
-              {showAlbum && (
-                <div className="hidden md:block text-[12px] text-[#8e8e8e] truncate">
-                  {track.album || '—'}
-                </div>
-              )}
-
-              {/* Actions + Duration */}
-              <div className="flex items-center justify-end gap-1.5 md:gap-2 shrink-0">
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    toggleLike(track);
-                  }}
-                  title={liked ? 'Unlike' : 'Like'}
-                  className={`hidden md:inline-flex p-1 transition-opacity ${
-                    liked
-                      ? 'text-white opacity-100'
-                      : 'text-[#8e8e8e] hover:text-white md:opacity-0 md:group-hover:opacity-100'
-                  }`}
-                >
-                  <Heart size={15} className="md:w-3.5 md:h-3.5" fill={liked ? 'currentColor' : 'none'} />
-                </button>
-
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    enqueue(track);
-                  }}
-                  title="Add to queue"
-                  className="hidden md:inline-flex p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
-                >
-                  <ListPlus size={14} />
-                </button>
-
-                {library.playlists.length > 0 && (
-                  <div className="hidden md:block relative">
-                    <button
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuTrackId(menuOpen ? null : `${track.id}-${idx}`);
-                      }}
-                      title="Add to playlist"
-                      className="p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
-                    >
-                      <Plus size={14} />
-                    </button>
-                    {menuOpen && (
-                      <div className="absolute right-0 mt-1 w-48 bg-[#0b0b0b] border border-white/15 rounded-md py-1 shadow-2xl z-40">
-                        <div className="px-2.5 py-1 text-[10px] uppercase tracking-wider text-[#777]">
-                          Add to playlist
-                        </div>
-                        {library.playlists.map((pl) => (
-                          <button
-                            key={pl.id}
-                            onClick={async (e) => {
-                              e.stopPropagation();
-                              setMenuTrackId(null);
-                              await addTrackToPlaylist(pl.id, track);
-                            }}
-                            className="w-full text-left px-2.5 py-1.5 text-[12px] text-white/90 hover:bg-white/10 truncate"
-                          >
-                            {pl.title}
-                          </button>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {onRemoveTrack && (
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onRemoveTrack(track.id);
-                    }}
-                    title="Remove from playlist"
-                    className="hidden md:inline-flex p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
-                  >
-                    <Trash2 size={13} />
-                  </button>
-                )}
-
-                <button
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSheetPlaylists(false);
-                    setSheetTrack(track);
-                  }}
-                  className="md:hidden w-9 h-9 -mr-1 flex items-center justify-center text-[#a7a7a7]"
-                  aria-label="More options"
-                >
-                  <MoreVertical size={20} />
-                </button>
-
-                <span className="hidden md:inline text-[12px] text-[#777] tabular-nums w-10 text-right">
-                  {formatTime(track.duration_sec)}
-                </span>
-              </div>
-            </div>
+              track={track}
+              idx={idx}
+              isCurrent={isCurrent}
+              playingNow={isCurrent && isPlaying}
+              liked={isLiked(track.id)}
+              menuOpen={menuTrackId === `${track.id}-${idx}`}
+              showAlbum={showAlbum}
+              showCover={showCover}
+              canRemove={!!onRemoveTrack}
+              playlists={library.playlists}
+              a={actions}
+            />
           );
         })}
       </div>

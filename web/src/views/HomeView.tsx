@@ -2,8 +2,10 @@ import React, { useCallback, useEffect, useState } from 'react';
 import { Heart, Play, Plus, RefreshCw, Search } from 'lucide-react';
 import { api, getTrackCoverUrl, openArtistByName } from '../api';
 import { ArtistLinks } from '../components/ArtistLinks';
+import { CardPlayButton } from '../components/CardPlayButton';
 import { CoverArt } from '../components/CoverArt';
 import { Avatar } from '../components/ProfileSheet';
+import { prewarmHandlers } from '../lib/prewarm';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { getTimeGreeting } from '../lib/format';
@@ -260,6 +262,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
             {discovery.made_for_you.slice(0, 8).map((track, idx) => (
               <div
                 key={`mfy-${track.id}-${idx}`}
+                {...prewarmHandlers(track)}
                 onClick={() => playTrack(track, discovery.made_for_you, idx)}
                 className="group cursor-pointer flex flex-col"
               >
@@ -270,15 +273,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                     className="w-full h-full rounded-md transition-transform duration-300 group-hover:scale-[1.03]"
                     iconSize={28}
                   />
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      playTrack(track, discovery.made_for_you, idx);
-                    }}
-                    className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-white text-black flex items-center justify-center opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all shadow-xl"
-                  >
-                    <Play size={15} fill="currentColor" className="ml-0.5" />
-                  </button>
+                  <CardPlayButton track={track} onPlay={() => playTrack(track, discovery.made_for_you, idx)} />
                 </div>
                 <div className="text-[13px] font-semibold text-white truncate leading-snug">
                   {track.title}
@@ -313,6 +308,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
             {discovery.because_you_like.tracks.slice(0, 8).map((track, idx) => (
               <div
                 key={`byl-${track.id}-${idx}`}
+                {...prewarmHandlers(track)}
                 onClick={() => playTrack(track, discovery.because_you_like!.tracks, idx)}
                 className="group cursor-pointer flex flex-col"
               >
@@ -323,15 +319,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                     className="w-full h-full rounded-md transition-transform duration-300 group-hover:scale-[1.03]"
                     iconSize={28}
                   />
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      playTrack(track, discovery.because_you_like!.tracks, idx);
-                    }}
-                    className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-white text-black flex items-center justify-center opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all shadow-xl"
-                  >
-                    <Play size={15} fill="currentColor" className="ml-0.5" />
-                  </button>
+                  <CardPlayButton track={track} onPlay={() => playTrack(track, discovery.because_you_like!.tracks, idx)} />
                 </div>
                 <div className="text-[13px] font-semibold text-white truncate leading-snug">
                   {track.title}
@@ -390,6 +378,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
             {library.recently_played.slice(0, 16).map((track, idx) => (
               <div
                 key={`${track.id}-${idx}`}
+                {...prewarmHandlers(track)}
                 onClick={() => playTrack(track, library.recently_played, idx)}
                 className="group cursor-pointer flex flex-col"
               >
@@ -400,15 +389,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
                     className="w-full h-full rounded-md transition-transform duration-300 group-hover:scale-[1.03]"
                     iconSize={28}
                   />
-                  <button
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      playTrack(track, library.recently_played, idx);
-                    }}
-                    className="absolute bottom-2 right-2 w-9 h-9 rounded-full bg-white text-black flex items-center justify-center opacity-0 translate-y-1 group-hover:opacity-100 group-hover:translate-y-0 transition-all shadow-xl"
-                  >
-                    <Play size={15} fill="currentColor" className="ml-0.5" />
-                  </button>
+                  <CardPlayButton track={track} onPlay={() => playTrack(track, library.recently_played, idx)} />
                 </div>
                 <div className="text-[13px] font-semibold text-white truncate leading-snug">
                   {track.title}
