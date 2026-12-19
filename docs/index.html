@@ -26,6 +26,9 @@
   p, li { color: var(--muted); }
   a { color: #fff; }
   code { background: rgba(255,255,255,.08); padding: 2px 6px; border-radius: 4px; font-size: 14px; }
+  form { display: flex; gap: 8px; margin-top: 16px; }
+  input { flex: 1; min-width: 0; background: #111; border: 1px solid var(--line); color: #fff; padding: 12px 16px; border-radius: 999px; font: inherit; }
+  button { background: #fff; color: #000; border: 0; padding: 12px 20px; border-radius: 999px; font: inherit; font-weight: 700; cursor: pointer; }
   footer { color: #5a5a5a; font-size: 13px; margin-top: 64px; }
 </style>
 </head>
@@ -49,7 +52,12 @@
 
   <section id="iphone">
     <h2>On iPhone or iPad</h2>
-    <p>There's no App Store app. Instead, open your Grom server's address in Safari, tap <b>Share → Add to Home Screen</b>, and Grom opens full-screen like any other app.</p>
+    <p>No App Store needed. Open your Grom server in Safari, tap <b>Share → Add to Home Screen</b>, and Grom opens full-screen like any other app.</p>
+    <form id="go">
+      <input id="server" type="text" inputmode="url" autocapitalize="off" autocorrect="off" spellcheck="false"
+             placeholder="Your server, e.g. 192.168.0.15:3002" aria-label="Grom server address" required>
+      <button type="submit">Open</button>
+    </form>
   </section>
 
   <section>
@@ -81,6 +89,11 @@
   } else {
     note.textContent = "No app for your device yet. Pick one below, or open your Grom server in a browser.";
   }
+  go.onsubmit = (e) => {
+    e.preventDefault();
+    const v = server.value.trim();
+    location.href = /^https?:\/\//i.test(v) ? v : "http://" + v;
+  };
 </script>
 </body>
 </html>
