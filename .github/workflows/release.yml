@@ -86,6 +86,66 @@ jobs:
             dist-release/grom-desktop-windows-x86_64.exe
             dist-release/grom-desktop-windows-x86_64.zip
 
+  build-macos:
+    name: Build macOS (universal)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          bun install
+          bun run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+
+      - name: Build Rust desktop app (Apple Silicon + Intel)
+        working-directory: desktop
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+
+      # shortcut: unsigned and not notarized, so Gatekeeper warns on first open; sign once there's an Apple Developer account.
+      - name: Package Grom.app
+        run: |
+          APP=dist-release/Grom.app/Contents
+          mkdir -p "$APP/MacOS" "$APP/Resources" icon.iconset
+          lipo -create -output "$APP/MacOS/grom-desktop" \
+            desktop/target/aarch64-apple-darwin/release/grom-desktop \
+            desktop/target/x86_64-apple-darwin/release/grom-desktop
+          for s in 16 32 128 256 512; do
+            sips -z $s $s assets/icon-1024.png --out icon.iconset/icon_${s}x${s}.png
+            sips -z $((s*2)) $((s*2)) assets/icon-1024.png --out icon.iconset/icon_${s}x${s}@2x.png
+          done
+          iconutil -c icns icon.iconset -o "$APP/Resources/Grom.icns"
+          cat > "$APP/Info.plist" <<EOF
+          <?xml version="1.0" encoding="UTF-8"?>
+          <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+          <plist version="1.0"><dict>
+            <key>CFBundleName</key><string>Grom</string>
+            <key>CFBundleIdentifier</key><string>lol.cyril.grom</string>
+            <key>CFBundleExecutable</key><string>grom-desktop</string>
+            <key>CFBundleIconFile</key><string>Grom</string>
+            <key>CFBundlePackageType</key><string>APPL</string>
+            <key>CFBundleShortVersionString</key><string>${GITHUB_REF_NAME#v}</string>
+            <key>LSMinimumSystemVersion</key><string>11.0</string>
+            <key>NSHighResolutionCapable</key><true/>
+            <key>NSAppTransportSecurity</key><dict><key>NSAllowsArbitraryLoads</key><true/></dict>
+          </dict></plist>
+          EOF
+          codesign --force --deep -s - dist-release/Grom.app
+          ditto -c -k --keepParent dist-release/Grom.app dist-release/grom-desktop-macos-universal.zip
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grom-macos
+          path: dist-release/grom-desktop-macos-universal.zip
+
   build-android:
     name: Build Android APK
     runs-on: ubuntu-latest
@@ -129,7 +189,7 @@ jobs:
 
   release:
     name: Publish GitHub Release
-    needs: [build-linux, build-windows, build-android]
+    needs: [build-linux, build-windows, build-macos, build-android]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

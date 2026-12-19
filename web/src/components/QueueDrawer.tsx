@@ -1,5 +1,5 @@
-import React from 'react';
-import { Infinity as InfinityIcon, Loader2, Trash2, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { GripVertical, Infinity as InfinityIcon, Loader2, Trash2, X } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { usePlayer } from '../context/PlayerContext';
 import { ArtistLinks } from './ArtistLinks';
@@ -21,8 +21,11 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose, onArtis
     toggleAutoplay,
     jumpToQueueIndex,
     removeFromQueue,
+    moveInQueue,
     clearUpcoming,
   } = usePlayer();
+  // Row being dragged by its handle, and the row it would land on.
+  const [drag, setDrag] = useState<{ from: number; to: number } | null>(null);
 
   if (!open) return null;
 
@@ -103,8 +106,45 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose, onArtis
                 return (
                   <div
                     key={`${track.id}-${absIndex}`}
-                    className="group flex items-center gap-3 p-1.5 rounded hover:bg-white/[0.06] transition-colors"
+                    data-qi={absIndex}
+                    className={`group flex items-center gap-2 p-1.5 rounded hover:bg-white/[0.06] transition-colors ${
+                      drag?.from === absIndex ? 'opacity-40' : ''
+                    } ${
+                      drag && drag.to === absIndex && drag.from !== absIndex
+                        ? drag.to > drag.from
+                          ? 'shadow-[inset_0_-2px_0_#fff]'
+                          : 'shadow-[inset_0_2px_0_#fff]'
+                        : ''
+                    }`}
                   >
+                    <button
+                      aria-label={`Drag to reorder ${track.title}`}
+                      title="Drag to reorder"
+                      className="p-1 -ml-1 text-[#666] hover:text-white cursor-grab active:cursor-grabbing touch-none"
+                      onPointerDown={(e) => {
+                        e.currentTarget.setPointerCapture(e.pointerId);
+                        setDrag({ from: absIndex, to: absIndex });
+                      }}
+                      onPointerMove={(e) => {
+                        if (!drag) return;
+                        const row = document
+                          .elementFromPoint(e.clientX, e.clientY)
+                          ?.closest<HTMLElement>('[data-qi]');
+                        if (row) setDrag({ ...drag, to: Number(row.dataset.qi) });
+                      }}
+                      onPointerUp={() => {
+                        if (drag) moveInQueue(drag.from, drag.to);
+                        setDrag(null);
+                      }}
+                      onPointerCancel={() => setDrag(null)}
+                      onKeyDown={(e) => {
+                        // Keyboard reorder for accessibility.
+                        if (e.key === 'ArrowUp' && absIndex > currentIndex + 1) moveInQueue(absIndex, absIndex - 1);
+                        if (e.key === 'ArrowDown' && absIndex < queue.length - 1) moveInQueue(absIndex, absIndex + 1);
+                      }}
+                    >
+                      <GripVertical size={14} />
+                    </button>
                     <button
                       onClick={() => jumpToQueueIndex(absIndex)}
                       className="flex items-center gap-3 min-w-0 flex-1 text-left"
@@ -122,7 +162,7 @@ export const QueueDrawer: React.FC<QueueDrawerProps> = ({ open, onClose, onArtis
                     <button
                       onClick={() => removeFromQueue(absIndex)}
                       title="Remove from queue"
-                      className="p-1 text-[#666] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+                      className="p-1 text-[#666] hover:text-white md:opacity-0 md:group-hover:opacity-100 transition-opacity"
                     >
                       <Trash2 size={13} />
                     </button>

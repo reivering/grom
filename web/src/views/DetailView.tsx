@@ -11,7 +11,7 @@ import { useCoverColor } from '../lib/coverColor';
 import type { AppView, LinkResource, PlaylistDetail, Track } from '../types';
 
 interface DetailViewProps {
-  view: Extract<AppView, { kind: 'liked' | 'downloads' | 'playlist' | 'album' | 'artist' }>;
+  view: Extract<AppView, { kind: 'liked' | 'downloads' | 'playlist' | 'album' | 'artist' | 'mix' }>;
   onNavigate: (view: AppView) => void;
   onBack?: () => void;
 }
@@ -41,7 +41,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     setError(null);
     setShowAllPopular(false);
 
-    if (view.kind === 'liked' || view.kind === 'downloads') {
+    if (view.kind === 'liked' || view.kind === 'downloads' || view.kind === 'mix') {
       setLoading(false);
       setPlaylist(null);
       setResource(null);
@@ -86,7 +86,9 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
   const headerColor = useCoverColor(
     view.kind === 'liked' || view.kind === 'downloads'
       ? null
-      : view.kind === 'playlist'
+      : view.kind === 'mix'
+        ? view.mix.cover_url
+        : view.kind === 'playlist'
         ? playlist?.cover_url
         : resource?.cover_url
   );
@@ -139,6 +141,12 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     title = 'Downloaded';
     subtitle = `${downloadedTracks.length} ${downloadedTracks.length === 1 ? 'song' : 'songs'} on this device`;
     tracks = downloadedTracks;
+  } else if (view.kind === 'mix') {
+    kindLabel = 'Mix';
+    title = view.mix.title;
+    subtitle = `${view.mix.subtitle} • ${view.mix.tracks.length} songs`;
+    coverUrl = view.mix.cover_url;
+    tracks = view.mix.tracks;
   } else if (view.kind === 'playlist' && playlist) {
     kindLabel = playlist.source === 'local' ? 'Playlist' : `${playlist.source} playlist`;
     title = playlist.title;

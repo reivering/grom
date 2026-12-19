@@ -40,12 +40,28 @@ interface PlayerContextValue {
   enqueue: (track: Track) => void;
   playNext: (track: Track) => void;
   removeFromQueue: (index: number) => void;
+  moveInQueue: (from: number, to: number) => void;
   jumpToQueueIndex: (index: number) => void;
   clearUpcoming: () => void;
 }
 
 /** Cover for the Android media notification: an http(s) URL Android fetches itself, or for
  *  on-device covers (blob:) a small JPEG data URL. */
+/** Fisher–Yates: a fair, repeat-free order. */
+export function shuffled<T>(items: T[]): T[] {
+  const a = [...items];
+  for (let i = a.length - 1; i > 0; i--) {
+    const j = Math.floor(Math.random() * (i + 1));
+    [a[i], a[j]] = [a[j], a[i]];
+  }
+  return a;
+}
+
+/** Queue that plays `tracks[idx]` now and the rest in a random order after it. */
+function shuffledFrom(tracks: Track[], idx: number): Track[] {
+  return [tracks[idx], ...shuffled(tracks.filter((_, i) => i !== idx))];
+}
+
 async function nativeArtFor(track: Track): Promise<string> {
   const url = getTrackCoverUrl(track);
   if (!url) return '';
@@ -101,6 +117,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   });
   const [muted, setMuted] = useState(false);
   const [shuffle, setShuffle] = useState(false);
+  // Queue order before shuffle was turned on, restored when it's turned off.
+  const unshuffledRef = useRef<Track[] | null>(null);
   const [repeat, setRepeat] = useState<RepeatMode>('off');
   const [autoplay, setAutoplay] = useState<boolean>(() => {
     const saved = localStorage.getItem('grom_autoplay');
@@ -116,6 +134,19 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // Keep refs for event listeners
   const stateRef = useRef({ queue, currentIndex, shuffle, repeat, autoplay });
   stateRef.current = { queue, currentIndex, shuffle, repeat, autoplay };
+
+  // Tracks actually played, so "previous" goes back in time, not up the playlist.
+  const historyRef = useRef<Track[]>([]);
+  const lastTrackRef = useRef<Track | null>(null);
+  const fromPrevRef = useRef(false);
+  useEffect(() => {
+    const last = lastTrackRef.current;
+    if (last && currentTrack && last.id !== currentTrack.id && !fromPrevRef.current) {
+      historyRef.current = [...historyRef.current.slice(-99), last];
+    }
+    fromPrevRef.current = false;
+    if (currentTrack) lastTrackRef.current = currentTrack;
+  }, [currentTrack]);
 
   const loadAndPlay = useCallback(
     (track: Track, opts?: { stream?: boolean }) => {
@@ -386,15 +417,19 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return;
     }
 
+    // Shuffle reorders the queue itself, so "next" is always the next row.
     let nextIdx: number;
-    if (shuf && q.length > 1) {
-      do {
-        nextIdx = Math.floor(Math.random() * q.length);
-      } while (nextIdx === idx);
-    } else if (idx + 1 < q.length) {
+    if (idx + 1 < q.length) {
       nextIdx = idx + 1;
     } else if (rep === 'all') {
       nextIdx = 0;
+      if (shuf) {
+        const reshuffled = shuffled(q);
+        setQueue(reshuffled);
+        setCurrentIndex(0);
+        loadAndPlay(reshuffled[0]);
+        return;
+      }
     } else if (auto && idx >= 0 && idx < q.length) {
       const seed = q[idx];
       void fetchSimilarForQueue(seed, q).then((similar) => {
@@ -423,6 +458,24 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
     const { queue: q, currentIndex: idx, repeat: rep } = stateRef.current;
     if (q.length === 0) return;
+    const back = historyRef.current.pop();
+    if (back && back.id !== q[idx]?.id) {
+      fromPrevRef.current = true;
+      if (q[idx - 1]?.id === back.id) {
+        setCurrentIndex(idx - 1);
+      } else {
+        // Move it to just before the current track so "next" returns to where we were.
+        const copy = [...q];
+        const j = copy.findIndex((t) => t.id === back.id);
+        if (j >= 0) copy.splice(j, 1);
+        const at = j >= 0 && j < idx ? idx - 1 : Math.max(0, idx);
+        copy.splice(at, 0, back);
+        setQueue(copy);
+        setCurrentIndex(at);
+      }
+      loadAndPlay(back);
+      return;
+    }
     const prevIdx = idx > 0 ? idx - 1 : rep === 'all' ? q.length - 1 : 0;
     setCurrentIndex(prevIdx);
     loadAndPlay(q[prevIdx]);
@@ -598,6 +651,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         typeof index === 'number' && index >= 0 && index < nextQueue.length
           ? index
           : Math.max(0, nextQueue.findIndex((t) => t.id === track.id));
+      if (stateRef.current.shuffle && nextQueue.length > 1) {
+        unshuffledRef.current = nextQueue;
+        const q = shuffledFrom(nextQueue, nextIdx);
+        setQueue(q);
+        setCurrentIndex(0);
+        loadAndPlay(q[0]);
+        return;
+      }
+      unshuffledRef.current = null;
       setQueue(nextQueue);
       setCurrentIndex(nextIdx);
       loadAndPlay(nextQueue[nextIdx]);
@@ -606,13 +668,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const playList = useCallback(
-    (tracks: Track[], startIndex = 0, shuffled = false) => {
+    (tracks: Track[], startIndex = 0, shuffleIt = false) => {
       if (tracks.length === 0) return;
       let nextQueue = [...tracks];
       let idx = Math.max(0, Math.min(startIndex, nextQueue.length - 1));
-      if (shuffled) {
-        setShuffle(true);
-        idx = Math.floor(Math.random() * nextQueue.length);
+      unshuffledRef.current = null;
+      if (shuffleIt) setShuffle(true);
+      if (shuffleIt || stateRef.current.shuffle) {
+        unshuffledRef.current = nextQueue;
+        nextQueue = shuffledFrom(nextQueue, shuffleIt ? Math.floor(Math.random() * nextQueue.length) : idx);
+        idx = 0;
       }
       setQueue(nextQueue);
       setCurrentIndex(idx);
@@ -690,7 +755,26 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   }, []);
 
   const toggleMute = useCallback(() => setMuted((m) => !m), []);
-  const toggleShuffle = useCallback(() => setShuffle((s) => !s), []);
+  const toggleShuffle = useCallback(() => {
+    const { queue: q, currentIndex: idx, shuffle: on } = stateRef.current;
+    setShuffle(!on);
+    if (idx < 0 || q.length < 2) return;
+    const cur = q[idx];
+    if (!on) {
+      // Keep what already played, shuffle only what's coming.
+      unshuffledRef.current = q;
+      setQueue([...q.slice(0, idx + 1), ...shuffled(q.slice(idx + 1))]);
+      return;
+    }
+    const original = unshuffledRef.current;
+    unshuffledRef.current = null;
+    if (!original) return;
+    // Back to the original order, plus anything queued while shuffled.
+    const ids = new Set(original.map((t) => t.id));
+    const restored = [...original, ...q.filter((t) => !ids.has(t.id))];
+    setQueue(restored);
+    setCurrentIndex(Math.max(0, restored.findIndex((t) => t.id === cur.id)));
+  }, []);
   const cycleRepeat = useCallback(
     () => setRepeat((r) => (r === 'off' ? 'all' : r === 'all' ? 'one' : 'off')),
     []
@@ -734,6 +818,17 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       return copy;
     });
   }, [currentIndex]);
+
+  const moveInQueue = useCallback((from: number, to: number) => {
+    const { queue: q, currentIndex: idx } = stateRef.current;
+    if (from === to || from < 0 || to < 0 || from >= q.length || to >= q.length) return;
+    const copy = [...q];
+    const [moved] = copy.splice(from, 1);
+    copy.splice(to, 0, moved);
+    setQueue(copy);
+    // Keep pointing at the same playing track.
+    setCurrentIndex(copy.indexOf(q[idx]));
+  }, []);
 
   const jumpToQueueIndex = useCallback(
     (index: number) => {
@@ -788,6 +883,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         enqueue,
         playNext,
         removeFromQueue,
+        moveInQueue,
         jumpToQueueIndex,
         clearUpcoming,
       }}

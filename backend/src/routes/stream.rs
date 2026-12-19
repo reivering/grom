@@ -5,7 +5,7 @@ use axum::{
     http::{HeaderMap, HeaderValue, StatusCode, header},
     response::Response,
 };
-use futures_util::TryStreamExt;
+use futures_util::{StreamExt, TryStreamExt};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
@@ -302,25 +302,58 @@ pub async fn stream_audio(
 ) -> Result<Response, AppError> {
     let (mut resolved, was_cached) = resolve_direct(&state, &params, false).await?;
 
-    // Start of the song and we already hold its first bytes: answer immediately.
-    let wants_start = req_headers
-        .get(header::RANGE)
-        .and_then(|v| v.to_str().ok())
-        .map(|r| r.trim() == "bytes=0-" || r.trim().starts_with("bytes=0-"))
-        .unwrap_or(true);
-    if wants_start
-        && let Some(total) = resolved.content_length
-        && let Some(head) = cached_head(&state, &params.cache_key(), &resolved.url).await
+    // "Give me the rest of the song": answer with all of it, fetched upstream in 1 MB
+    // ranges (YouTube throttles big ones). Answering with a single chunk instead makes
+    // WebKit/GStreamer (desktop app) treat the chunk's end as the song's end.
+    if let Some(start) = open_range_start(&req_headers)
+        && let Some(total) = resolved.content_length.filter(|t| start < *t)
     {
-        let len = head.len() as u64;
+        let mut head = if start == 0 {
+            cached_head(&state, &params.cache_key(), &resolved.url)
+                .await
+                .filter(|h| (h.len() as u64) < total)
+        } else {
+            None
+        };
+        let skip = |head: &Option<Bytes>| start + head.as_ref().map_or(0, |h| h.len() as u64);
+        let mut first = fetch_chunk(&state, &resolved, skip(&head), total).await?;
+        if matches!(first.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
+            resolved = resolve_direct(&state, &params, true).await?.0;
+            head = None;
+            if resolved.content_length != Some(total) {
+                return Err(AppError::Upstream("Audio changed while refreshing".into()));
+            }
+            first = fetch_chunk(&state, &resolved, start, total).await?;
+        }
+        if first.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(AppError::Upstream(format!("Audio stream returned HTTP {}", first.status())));
+        }
+        let next_from = skip(&head) + MAX_CHUNK_SIZE;
+        let (st, rs) = (state.clone(), resolved.clone());
+        let rest = futures_util::stream::iter((next_from..total).step_by(MAX_CHUNK_SIZE as usize))
+            .map(move |from| {
+                let (st, rs) = (st.clone(), rs.clone());
+                async move {
+                    let r = fetch_chunk(&st, &rs, from, total).await.map_err(std::io::Error::other)?;
+                    if r.status() != StatusCode::PARTIAL_CONTENT {
+                        return Err(std::io::Error::other(format!("upstream HTTP {}", r.status())));
+                    }
+                    Ok(r.bytes_stream().map_err(std::io::Error::other))
+                }
+            })
+            .buffered(2)
+            .try_flatten();
+        let body = futures_util::stream::iter(head.map(Ok::<_, std::io::Error>))
+            .chain(first.bytes_stream().map_err(std::io::Error::other))
+            .chain(rest);
         return Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_TYPE, resolved.content_type.as_str())
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CACHE_CONTROL, "no-store")
-            .header(header::CONTENT_LENGTH, len)
-            .header(header::CONTENT_RANGE, format!("bytes 0-{}/{total}", len - 1))
-            .body(Body::from(head))
+            .header(header::CONTENT_LENGTH, total - start)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", total - 1))
+            .body(Body::from_stream(body))
             .map_err(|e| AppError::Internal(e.to_string()));
     }
 
@@ -444,7 +477,6 @@ async fn fetch_whole(state: &AppState, resolved: &DirectAudioStream) -> Result<B
         }
     }))
     .buffered(8);
-    use futures_util::StreamExt;
     let chunks: Vec<Bytes> = parts.try_collect().await?;
     let mut out = Vec::with_capacity(total as usize);
     for c in chunks {
@@ -454,6 +486,31 @@ async fn fetch_whole(state: &AppState, resolved: &DirectAudioStream) -> Result<B
 }
 
 const MAX_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MB bounded chunks
+
+/// Start byte of a request for "everything from here on" (no Range, or `bytes=N-`).
+fn open_range_start(headers: &HeaderMap) -> Option<u64> {
+    let Some(range) = headers.get(header::RANGE) else {
+        return Some(0);
+    };
+    let (start, end) = range.to_str().ok()?.trim().strip_prefix("bytes=")?.split_once('-')?;
+    if end.is_empty() { start.parse().ok() } else { None }
+}
+
+async fn fetch_chunk(
+    state: &AppState,
+    resolved: &DirectAudioStream,
+    from: u64,
+    total: u64,
+) -> Result<reqwest::Response, AppError> {
+    let end = (from + MAX_CHUNK_SIZE).min(total) - 1;
+    Ok(state
+        .http
+        .get(&resolved.url)
+        .header(header::USER_AGENT, &resolved.user_agent)
+        .header(header::RANGE, format!("bytes={from}-{end}"))
+        .send()
+        .await?)
+}
 
 async fn fetch_upstream(
     state: &AppState,
@@ -655,4 +712,23 @@ pub async fn hls_segment(
     builder
         .body(Body::from_stream(byte_stream))
         .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn open_range_start_reads_open_ranges_only() {
+        let mut h = HeaderMap::new();
+        assert_eq!(open_range_start(&h), Some(0));
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
+        assert_eq!(open_range_start(&h), Some(0));
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=5000-"));
+        assert_eq!(open_range_start(&h), Some(5000));
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-1"));
+        assert_eq!(open_range_start(&h), None);
+        h.insert(header::RANGE, HeaderValue::from_static("bytes=-500"));
+        assert_eq!(open_range_start(&h), None);
+    }
 }

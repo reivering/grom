@@ -1,0 +1,86 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Grom — your music, your server</title>
+<meta name="description" content="Fast, OLED-black, self-hosted music streaming for Linux, Windows and Android.">
+<link rel="icon" href="icon.svg">
+<style>
+  :root { --muted: #8e8e8e; --line: rgba(255,255,255,.12); }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #000; color: #fff; font: 16px/1.6 Inter, -apple-system, "Segoe UI", Roboto, sans-serif; -webkit-font-smoothing: antialiased; }
+  main { max-width: 720px; margin: 0 auto; padding: 12vh 24px 64px; text-align: center; }
+  img { width: 96px; height: 96px; }
+  h1 { font-size: clamp(40px, 9vw, 64px); letter-spacing: -.03em; margin: 16px 0 8px; }
+  .lead { color: var(--muted); font-size: 18px; margin: 0 auto 40px; max-width: 480px; }
+  .cta { display: inline-block; background: #fff; color: #000; font-weight: 700; padding: 16px 32px; border-radius: 999px; text-decoration: none; font-size: 17px; }
+  .cta:hover { transform: scale(1.03); }
+  .cta:focus-visible, a:focus-visible { outline: 2px solid #fff; outline-offset: 4px; }
+  .note { color: var(--muted); font-size: 14px; margin-top: 12px; }
+  .all { display: flex; gap: 12px; justify-content: center; flex-wrap: wrap; margin-top: 28px; }
+  .all a { color: #fff; border: 1px solid var(--line); padding: 8px 16px; border-radius: 999px; text-decoration: none; font-size: 14px; }
+  .all a:hover { background: rgba(255,255,255,.06); }
+  section { text-align: left; border-top: 1px solid var(--line); margin-top: 72px; padding-top: 32px; }
+  h2 { font-size: 20px; margin: 0 0 8px; }
+  p, li { color: var(--muted); }
+  a { color: #fff; }
+  code { background: rgba(255,255,255,.08); padding: 2px 6px; border-radius: 4px; font-size: 14px; }
+  footer { color: #5a5a5a; font-size: 13px; margin-top: 64px; }
+</style>
+</head>
+<body>
+<main>
+  <img src="icon.svg" alt="Grom logo">
+  <h1>Grom</h1>
+  <p class="lead">Fast, pure-black, self-hosted music streaming. Your library, your server, every device.</p>
+
+  <a id="cta" class="cta" href="https://github.com/reivering/grom/releases/latest">Download Grom</a>
+  <p id="note" class="note">Free and open source.</p>
+
+  <div class="all" aria-label="All downloads">
+    <a href="https://github.com/reivering/grom/releases/latest/download/grom-desktop-windows-x86_64.exe">Windows</a>
+    <a href="https://github.com/reivering/grom/releases/latest/download/grom-desktop-macos-universal.zip">Mac</a>
+    <a href="https://github.com/reivering/grom/releases/latest/download/grom-desktop-linux-x86_64.tar.gz">Linux</a>
+    <a href="https://github.com/reivering/grom/releases/latest/download/grom-android.apk">Android</a>
+    <a href="#iphone">iPhone</a>
+    <a href="https://github.com/reivering/grom/releases/latest">All releases</a>
+  </div>
+
+  <section id="iphone">
+    <h2>On iPhone or iPad</h2>
+    <p>There's no App Store app. Instead, open your Grom server's address in Safari, tap <b>Share → Add to Home Screen</b>, and Grom opens full-screen like any other app.</p>
+  </section>
+
+  <section>
+    <h2>You need a Grom server</h2>
+    <p>Grom is self-hosted: the apps connect to a Grom server that you (or a friend) run. On first launch, enter its address, e.g. <code>http://192.168.0.15:3002</code>, then sign in.</p>
+    <p>Setting one up takes a few minutes on any Linux box. <a href="https://github.com/reivering/grom/blob/main/SETUP.md">Read the setup guide →</a></p>
+  </section>
+
+  <footer><a href="https://github.com/reivering/grom">GitHub</a></footer>
+</main>
+<script>
+  // Release asset names come from .github/workflows/release.yml; /latest/download/ always points at the newest tag.
+  const base = "https://github.com/reivering/grom/releases/latest/download/";
+  const ua = navigator.userAgent;
+  const os = /Android/i.test(ua) ? ["Android", "grom-android.apk", "Allow installing from unknown sources when asked."]
+    : /iPhone|iPad|iPod/i.test(ua) || (/Macintosh/.test(ua) && navigator.maxTouchPoints > 1) ? ["iPhone", null] // iPadOS reports itself as a Mac
+    : /Macintosh|Mac OS X/i.test(ua) ? ["Mac", "grom-desktop-macos-universal.zip", "Apple Silicon and Intel. First launch: right-click Grom.app → Open."]
+    : /Windows/i.test(ua) ? ["Windows", "grom-desktop-windows-x86_64.exe", "If SmartScreen warns you, click More info → Run anyway."]
+    : /Linux|X11/i.test(ua) ? ["Linux", "grom-desktop-linux-x86_64.tar.gz", "x86_64 · extract and run ./grom-desktop (needs WebKitGTK 4.1)."]
+    : null;
+  if (os && !os[1]) {
+    cta.textContent = "Get Grom on iPhone";
+    cta.href = "#iphone";
+    note.textContent = "Add it to your Home Screen from Safari. No download needed.";
+  } else if (os) {
+    cta.textContent = "Download for " + os[0];
+    cta.href = base + os[1];
+    note.textContent = os[2];
+  } else {
+    note.textContent = "No app for your device yet. Pick one below, or open your Grom server in a browser.";
+  }
+</script>
+</body>
+</html>

@@ -52,6 +52,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
     void loadDiscovery(false);
   }, [loadDiscovery, library.liked_tracks.length, library.playlists.length]);
 
+  const mixes = discovery?.mixes ?? [];
   const greeting = getTimeGreeting();
   const name = library.settings.display_name?.trim();
 
@@ -268,7 +269,27 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
           </div>
 
           <div className="shelf">
-            {discovery.made_for_you.slice(0, 8).map((track, idx) => (
+            {mixes.length > 0
+              ? mixes.map((mix) => (
+                  <div
+                    key={`mix-${mix.title}`}
+                    onClick={() => onNavigate({ kind: 'mix', mix })}
+                    className="group cursor-pointer flex flex-col"
+                  >
+                    <div className="relative mb-2.5 aspect-square w-full overflow-hidden rounded-md">
+                      <CoverArt
+                        src={mix.cover_url}
+                        alt={mix.title}
+                        className="w-full h-full rounded-md transition-transform duration-300 group-hover:scale-[1.03]"
+                        iconSize={28}
+                      />
+                      <CardPlayButton track={mix.tracks[0]} onPlay={() => playList(mix.tracks, 0)} />
+                    </div>
+                    <div className="text-[13px] font-semibold text-white truncate leading-snug">{mix.title}</div>
+                    <div className="text-[12px] text-[#8e8e8e] line-clamp-2 mt-0.5 leading-snug">{mix.subtitle}</div>
+                  </div>
+                ))
+              : discovery.made_for_you.slice(0, 8).map((track, idx) => (
               <div
                 key={`mfy-${track.id}-${idx}`}
                 {...prewarmHandlers(track)}

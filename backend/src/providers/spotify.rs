@@ -141,7 +141,15 @@ impl SpotifyResolver {
             .await?;
 
         if let Some(entity) = extract_next_data_entity(&html) {
-            return Ok(parse_embed_entity(kind, id, external_url, &entity));
+            let mut resource = parse_embed_entity(kind, id, external_url, &entity);
+            // The embed page caps playlists at 100 tracks; page the rest through the web player's API.
+            if matches!(resource.kind, ResourceKind::Playlist)
+                && resource.tracks.len() >= 100
+                && let Some(token) = extract_session_token(&html)
+            {
+                self.append_playlist_tracks(id, &token, &mut resource.tracks).await;
+            }
+            return Ok(resource);
         }
 
         // Fallback to oEmbed if __NEXT_DATA__ wasn't found
@@ -193,16 +201,105 @@ impl SpotifyResolver {
     }
 }
 
-fn extract_next_data_entity(html: &str) -> Option<Value> {
+fn next_data(html: &str) -> Option<Value> {
     static RE: OnceLock<Regex> = OnceLock::new();
     let re = RE.get_or_init(|| {
         Regex::new(r#"(?s)<script\s+id="__NEXT_DATA__"\s+type="application/json">(.*?)</script>"#)
             .expect("valid regex")
     });
     let caps = re.captures(html)?;
-    let json_str = caps.get(1)?.as_str();
-    let root: Value = serde_json::from_str(json_str).ok()?;
-    root.pointer("/props/pageProps/state/data/entity").cloned()
+    serde_json::from_str(caps.get(1)?.as_str()).ok()
+}
+
+fn extract_next_data_entity(html: &str) -> Option<Value> {
+    next_data(html)?
+        .pointer("/props/pageProps/state/data/entity")
+        .cloned()
+}
+
+fn extract_session_token(html: &str) -> Option<String> {
+    next_data(html)?
+        .pointer("/props/pageProps/state/settings/session/accessToken")?
+        .as_str()
+        .map(String::from)
+}
+
+// shortcut: Spotify rotates this persisted-query hash; if it stops working, imports fall back to the first 100 tracks. Grab the new one from open.spotify.com's network tab.
+const FETCH_PLAYLIST_HASH: &str = "19ff1327c29e99c208c86d7a9d8f1929cfdf3d3202a0ff4253c821f1901aa94d";
+
+impl SpotifyResolver {
+    async fn append_playlist_tracks(&self, id: &str, token: &str, tracks: &mut Vec<Track>) {
+        let mut offset = tracks.len();
+        loop {
+            let body = serde_json::json!({
+                "operationName": "fetchPlaylist",
+                "variables": {
+                    "uri": format!("spotify:playlist:{id}"),
+                    "offset": offset,
+                    "limit": 100,
+                    "enableWatchFeedEntrypoint": false
+                },
+                "extensions": {"persistedQuery": {"version": 1, "sha256Hash": FETCH_PLAYLIST_HASH}}
+            });
+            let resp = self
+                .http
+                .post("https://api-partner.spotify.com/pathfinder/v2/query")
+                .bearer_auth(token)
+                .json(&body)
+                .send()
+                .await;
+            let Ok(resp) = resp else { return };
+            let Ok(page) = resp.json::<Value>().await else { return };
+            let Some(items) = page
+                .pointer("/data/playlistV2/content/items")
+                .and_then(|v| v.as_array())
+            else {
+                tracing::warn!("spotify playlist paging failed at offset {offset}");
+                return;
+            };
+            if items.is_empty() {
+                return;
+            }
+            offset += items.len();
+            tracks.extend(items.iter().filter_map(|it| parse_pathfinder_track(it.pointer("/itemV2/data")?)));
+            let total = page
+                .pointer("/data/playlistV2/content/totalCount")
+                .and_then(|v| v.as_u64())
+                .unwrap_or(0) as usize;
+            if offset >= total {
+                return;
+            }
+        }
+    }
+}
+
+fn parse_pathfinder_track(data: &Value) -> Option<Track> {
+    let sid = data.get("uri")?.as_str()?.strip_prefix("spotify:track:")?.to_string();
+    let artist = data
+        .pointer("/artists/items")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.pointer("/profile/name").and_then(|n| n.as_str()))
+                .collect::<Vec<_>>()
+                .join(", ")
+        })
+        .unwrap_or_default();
+    Some(Track {
+        id: format!("sp:{sid}"),
+        title: data.get("name")?.as_str()?.to_string(),
+        artist,
+        album: None,
+        duration_sec: data
+            .pointer("/trackDuration/totalMilliseconds")
+            .and_then(|v| v.as_u64())
+            .map(|ms| ms / 1000),
+        cover_url: None,
+        source: "spotify".to_string(),
+        source_url: Some(format!("https://open.spotify.com/track/{sid}")),
+        youtube_id: None,
+        spotify_id: Some(sid),
+    })
 }
 
 fn pick_best_image(entity: &Value) -> Option<String> {

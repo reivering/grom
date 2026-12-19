@@ -126,8 +126,16 @@ export interface BecauseShelf {
   tracks: Track[];
 }
 
+export interface Mix {
+  title: string;
+  subtitle: string;
+  cover_url?: string | null;
+  tracks: Track[];
+}
+
 export interface DiscoveryResponse {
   top_artists: TasteArtist[];
+  mixes?: Mix[];
   made_for_you: Track[];
   because_you_like?: BecauseShelf | null;
   related_artists: ArtistSummary[];
@@ -143,4 +151,5 @@ export type AppView =
   | { kind: 'album'; id: string; source?: string }
   | { kind: 'artist'; id: string; source?: string }
   | { kind: 'local' }
+  | { kind: 'mix'; mix: Mix }
   | { kind: 'lyrics' };

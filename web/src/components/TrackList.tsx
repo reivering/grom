@@ -273,7 +273,7 @@ export const TrackList: React.FC<TrackListProps> = ({
   onRemoveTrack,
   onArtistClick,
 }) => {
-  const { currentTrack, isPlaying, playTrack, togglePlay, enqueue } = usePlayer();
+  const { currentTrack, isPlaying, playTrack, togglePlay, enqueue, playNext } = usePlayer();
   const { library, isLiked, toggleLike, addTrackToPlaylist } = useLibrary();
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
   const [sheetTrack, setSheetTrack] = useState<Track | null>(null);
@@ -420,6 +420,16 @@ export const TrackList: React.FC<TrackListProps> = ({
                     <span className="text-[15px]">{isLiked(sheetTrack.id) ? 'Remove from Liked Songs' : 'Add to Liked Songs'}</span>
                   </button>
                 )}
+                <button
+                  onClick={() => {
+                    playNext(sheetTrack);
+                    setSheetTrack(null);
+                  }}
+                  className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                >
+                  <ListPlus size={22} />
+                  <span className="text-[15px]">Play next</span>
+                </button>
                 <button
                   onClick={() => {
                     enqueue(sheetTrack);

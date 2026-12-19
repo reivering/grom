@@ -30,8 +30,17 @@ pub struct BecauseShelf {
 }
 
 #[derive(Clone, Debug, Serialize)]
+pub struct Mix {
+    pub title: String,
+    pub subtitle: String,
+    pub cover_url: Option<String>,
+    pub tracks: Vec<Track>,
+}
+
+#[derive(Clone, Debug, Serialize)]
 pub struct DiscoveryResponse {
     pub top_artists: Vec<TasteArtist>,
+    pub mixes: Vec<Mix>,
     pub made_for_you: Vec<Track>,
     pub because_you_like: Option<BecauseShelf>,
     pub related_artists: Vec<ArtistSummary>,
@@ -69,6 +78,7 @@ pub async fn get_discovery(
         let charts = state.deezer.get_chart_tracks(18).await.unwrap_or_default();
         return Ok(Json(DiscoveryResponse {
             top_artists: vec![],
+            mixes: vec![],
             made_for_you: charts,
             because_you_like: None,
             related_artists: vec![],
@@ -90,7 +100,10 @@ pub async fn get_discovery(
         }));
     }
     for h in handles {
-        if let Ok(Some(artist)) = h.await {
+        // Two taste names can resolve to the same artist ("Future" / "Future & Metro Boomin").
+        if let Ok(Some(artist)) = h.await
+            && !resolved_seeds.iter().any(|a| a.id == artist.id)
+        {
             resolved_seeds.push(artist);
         }
     }
@@ -107,11 +120,11 @@ pub async fn get_discovery(
     // Fetch radio + related artists in parallel for up to 4 seed artists
     let mut radio_handles = Vec::new();
     let mut related_handles = Vec::new();
-    for seed in resolved_seeds.iter().take(4) {
+    for seed in resolved_seeds.iter().take(6) {
         let dz1 = state.deezer.clone();
         let id1 = seed.id.clone();
         radio_handles.push(tokio::spawn(async move {
-            dz1.get_artist_radio(&id1, 15).await.unwrap_or_default()
+            dz1.get_artist_radio(&id1, 40).await.unwrap_or_default()
         }));
 
         let dz2 = state.deezer.clone();
@@ -206,8 +219,44 @@ pub async fn get_discovery(
         }
     });
 
+    // One playlist per taste artist, like a daily mix: that artist's radio, deduped.
+    let mixes: Vec<Mix> = resolved_seeds
+        .iter()
+        .zip(&radio_lists)
+        .filter_map(|(seed, radio)| {
+            let mut seen = HashSet::new();
+            let tracks: Vec<Track> = radio
+                .iter()
+                .filter(|t| seen.insert(format!("{}::{}", t.artist.to_lowercase(), t.title.to_lowercase())))
+                .cloned()
+                .collect();
+            if tracks.len() < 5 {
+                return None;
+            }
+            let mut others: Vec<&str> = Vec::new();
+            for t in &tracks {
+                let a = t.artist.split(',').next().unwrap_or("").trim();
+                if !a.is_empty() && !a.eq_ignore_ascii_case(&seed.name) && !others.contains(&a) {
+                    others.push(a);
+                }
+            }
+            others.truncate(3);
+            Some(Mix {
+                title: format!("{} Mix", seed.name),
+                subtitle: if others.is_empty() {
+                    seed.name.clone()
+                } else {
+                    format!("{}, {} and more", seed.name, others.join(", "))
+                },
+                cover_url: seed.image_url.clone(),
+                tracks,
+            })
+        })
+        .collect();
+
     let data = DiscoveryResponse {
         top_artists,
+        mixes,
         made_for_you,
         because_you_like,
         related_artists: related_pool,

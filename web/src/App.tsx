@@ -195,7 +195,8 @@ const AppShell: React.FC = () => {
                   view.kind === 'downloads' ||
                   view.kind === 'playlist' ||
                   view.kind === 'album' ||
-                  view.kind === 'artist') && (
+                  view.kind === 'artist' ||
+                  view.kind === 'mix') && (
                   <DetailView view={view} onNavigate={navigate} onBack={goBack} />
                 )}
                 {view.kind === 'local' && <LocalFilesView onNavigate={navigate} onBack={goBack} />}
