@@ -53,6 +53,8 @@ fn main() {
         .with_title("Grom")
         .with_inner_size(LogicalSize::new(1280.0, 800.0))
         .with_min_inner_size(LogicalSize::new(820.0, 560.0))
+        // No GTK title bar on Linux: the window manager (e.g. Hyprland) handles windows.
+        .with_decorations(!cfg!(target_os = "linux"))
         .build(&event_loop)
         .expect("Failed to create window");
 
