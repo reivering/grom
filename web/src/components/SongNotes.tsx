@@ -27,7 +27,14 @@ export const SongNotes: React.FC<{ className?: string }> = ({ className = '' }) 
       setBody('');
       setAtSec(null);
     } catch (e) {
-      setError(e instanceof Error ? e.message : 'Could not save the note');
+      // TypeError = no answer at all: offline, or a server too old to know about notes.
+      setError(
+        e instanceof TypeError
+          ? "Couldn't reach the server. If you're online, it may need updating to support notes."
+          : e instanceof Error
+            ? e.message
+            : 'Could not save the note'
+      );
     } finally {
       setSending(false);
     }
