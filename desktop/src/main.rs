@@ -62,14 +62,25 @@ fn main() {
     let _ = std::fs::create_dir_all(&data_dir);
     let mut web_context = WebContext::new(Some(data_dir));
 
-    let _webview = WebViewBuilder::with_web_context(&mut web_context)
+    let builder = WebViewBuilder::with_web_context(&mut web_context)
         .with_background_color((0, 0, 0, 255))
         .with_initialization_script("window.__TAURI__ = { gromDesktop: true };")
         .with_custom_protocol("grom".into(), |_id, req| serve_asset(req.uri().path()))
         .with_url("grom://localhost/index.html")
-        .with_devtools(cfg!(debug_assertions))
-        .build(&window)
-        .expect("Failed to create WebView");
+        .with_devtools(cfg!(debug_assertions));
+
+    // On Linux, attach to tao's GTK container: works on both Wayland and X11
+    // (building from a raw window handle only works on X11).
+    #[cfg(target_os = "linux")]
+    let _webview = {
+        use tao::platform::unix::WindowExtUnix;
+        use wry::WebViewBuilderExtUnix;
+        builder
+            .build_gtk(window.default_vbox().expect("GTK container"))
+            .expect("Failed to create WebView")
+    };
+    #[cfg(not(target_os = "linux"))]
+    let _webview = builder.build(&window).expect("Failed to create WebView");
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
