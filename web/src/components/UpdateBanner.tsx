@@ -1,8 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
-type Native = { appVersion?: () => string; installUpdate?: (url: string) => void };
-const RELEASE_API = 'https://api.github.com/repos/reivering/grom/releases/latest';
+type Native = { appVersion?: () => string; checkUpdate?: () => void; installUpdate?: (url: string) => void };
 const DISMISSED_KEY = 'grom_update_dismissed';
 
 /** True when version a is newer than b ("0.2.10" > "0.2.9"). */
@@ -23,18 +22,15 @@ export function UpdateBanner() {
   useEffect(() => {
     const native = (window as unknown as { GromNative?: Native }).GromNative;
     const current = native?.appVersion?.();
-    if (!current || !native?.installUpdate) return;
-    fetch(RELEASE_API)
-      .then((r) => (r.ok ? r.json() : null))
-      .then((rel: { tag_name?: string; assets?: { name: string; browser_download_url: string }[] } | null) => {
-        const version = rel?.tag_name?.replace(/^v/, '');
-        const apk = rel?.assets?.find((a) => a.name.endsWith('.apk'));
-        if (!version || !apk || !isNewer(version, current)) return;
-        if (localStorage.getItem(DISMISSED_KEY) === version) return;
-        setUpdate({ version, url: apk.browser_download_url });
-      })
-      .catch(() => {}); // offline: try again next launch
-    (window as unknown as { __gromUpdate?: () => void }).__gromUpdate = () => setBusy(false);
+    if (!current || !native?.checkUpdate) return;
+    const w = window as unknown as { __gromLatest?: (tag: string) => void; __gromUpdate?: () => void };
+    w.__gromLatest = (tag) => {
+      const version = tag.replace(/^v/, '');
+      if (!isNewer(version, current) || localStorage.getItem(DISMISSED_KEY) === version) return;
+      setUpdate({ version, url: `https://github.com/reivering/grom/releases/download/${tag}/grom-android.apk` });
+    };
+    w.__gromUpdate = () => setBusy(false);
+    native.checkUpdate();
   }, []);
 
   if (!update) return null;

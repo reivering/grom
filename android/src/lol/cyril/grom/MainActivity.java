@@ -320,6 +320,27 @@ public class MainActivity extends Activity {
             }
         }
 
+        /** Read the latest release tag from GitHub's redirect (no API rate limit), reply via window.__gromLatest. */
+        @JavascriptInterface
+        public void checkUpdate() {
+            new Thread(() -> {
+                try {
+                    HttpURLConnection c = (HttpURLConnection) new URL("https://github.com/reivering/grom/releases/latest").openConnection();
+                    c.setInstanceFollowRedirects(false);
+                    String loc = c.getHeaderField("Location"); // .../releases/tag/v0.2.9
+                    c.disconnect();
+                    if (loc == null) return;
+                    String tag = loc.substring(loc.lastIndexOf('/') + 1).replaceAll("[^0-9A-Za-z.]", "");
+                    runOnUiThread(() -> {
+                        if (webView != null) webView.evaluateJavascript(
+                                "window.__gromLatest && window.__gromLatest('" + tag + "')", null);
+                    });
+                } catch (Exception ignored) {
+                    // offline: try again next launch
+                }
+            }).start();
+        }
+
         /** Download the APK at url and hand it to the system installer (same signing key = in-place update). */
         @JavascriptInterface
         public void installUpdate(String url) {
