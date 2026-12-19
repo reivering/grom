@@ -22,6 +22,7 @@ import { isDeviceTrack } from '../lib/localFiles';
 import { useTrackLyrics } from '../views/LyricsView';
 import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
+import { TrackCredits } from './TrackCredits';
 
 interface MobileNowPlayingProps {
   open: boolean;
@@ -347,6 +348,8 @@ export const MobileNowPlaying: React.FC<MobileNowPlayingProps> = ({
               <LyricsLines preview />
             </div>
           )}
+
+          {currentTrack && <TrackCredits track={currentTrack} className="rounded-xl p-4 mb-8 bg-white/10" />}
         </div>
       </div>
 

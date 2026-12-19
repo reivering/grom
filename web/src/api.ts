@@ -4,6 +4,7 @@ import type {
   DiscoveryResponse,
   LibrarySnapshot,
   LinkResource,
+  CreditsResponse,
   LyricsResponse,
   PlaylistDetail,
   SearchResponse,
@@ -408,4 +409,9 @@ export const api = {
     if (track.duration_sec) params.set('duration', String(track.duration_sec));
     return request<LyricsResponse>(`/api/lyrics?${params.toString()}`);
   },
+
+  getCredits: (track: Track) =>
+    request<CreditsResponse>(
+      `/api/credits?${new URLSearchParams({ title: track.title, artist: track.artist })}`
+    ),
 };

@@ -3,6 +3,7 @@ import { Loader2, Mic2, Minimize2 } from 'lucide-react';
 import { api, getTrackCoverUrl } from '../api';
 import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
+import { TrackCredits } from '../components/TrackCredits';
 import { usePlayer } from '../context/PlayerContext';
 import { parseLrc } from '../lib/format';
 import type { LyricsResponse } from '../types';
@@ -255,6 +256,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   <ArtistLinks artist={currentTrack.artist} onArtistClick={onArtistClick} />
                 </div>
               </div>
+              <TrackCredits track={currentTrack} title={false} className="mt-5 hidden lg:block" />
             </div>
 
             {/* Right column: Scrollable synced/plain lyrics with vertical fade mask */}

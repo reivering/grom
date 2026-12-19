@@ -114,6 +114,7 @@ async fn main() {
         .route("/discovery", get(routes::discovery::get_discovery))
         .route("/discovery/autoplay", post(routes::discovery::autoplay))
         .route("/lyrics", get(routes::lyrics::get_lyrics))
+        .route("/credits", get(routes::credits::get_credits))
         // Library & SQLite persistence
         .route("/library", get(routes::library::get_library))
         .route("/library/settings", put(routes::library::update_settings))

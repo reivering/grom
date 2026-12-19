@@ -108,6 +108,13 @@ export interface LibrarySnapshot {
   recently_played: Track[];
 }
 
+export interface CreditsResponse {
+  lyricists: string[];
+  composers: string[];
+  producers: string[];
+  writers: string[];
+}
+
 export interface LyricsResponse {
   synced_lyrics?: string | null;
   plain_lyrics?: string | null;

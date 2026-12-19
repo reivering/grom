@@ -3,6 +3,7 @@ pub mod auth;
 pub mod discovery;
 pub mod health;
 pub mod library;
+pub mod credits;
 pub mod lyrics;
 pub mod resolve;
 pub mod search;
