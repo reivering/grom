@@ -5,6 +5,7 @@ import type {
   LibrarySnapshot,
   LinkResource,
   CreditsResponse,
+  SongNote,
   LyricsResponse,
   PlaylistDetail,
   SearchResponse,
@@ -154,7 +155,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
     } catch {
       // ignore json parse error
     }
-    throw new Error(msg);
+    // `status` marks a real server answer, as opposed to no connection.
+    throw Object.assign(new Error(msg), { status: res.status });
   }
   if (res.status === 204) return undefined as T;
   return res.json();
@@ -214,7 +216,9 @@ export function buildStreamUrl(track: Track): string {
 }
 
 export const api = {
-  getAuthMe: () => request<{ user: AuthUser | null; has_users: boolean }>('/api/auth/me'),
+  // Timeout: on a phone with no data (or a VPN up with no network) this can hang for minutes.
+  getAuthMe: () =>
+    request<{ user: AuthUser | null; has_users: boolean }>('/api/auth/me', { signal: AbortSignal.timeout(8000) }),
 
   register: (payload: { name: string; email: string; password: string }) =>
     request<{ token: string; user: AuthUser }>('/api/auth/register', {
@@ -414,4 +418,13 @@ export const api = {
     request<CreditsResponse>(
       `/api/credits?${new URLSearchParams({ title: track.title, artist: track.artist })}`
     ),
+
+  getNotes: (track: Track) =>
+    request<SongNote[]>(`/api/notes?${new URLSearchParams({ title: track.title, artist: track.artist })}`),
+  addNote: (track: Track, body: string, atSec: number | null) =>
+    request<SongNote[]>('/api/notes', {
+      method: 'POST',
+      body: JSON.stringify({ title: track.title, artist: track.artist, body, at_sec: atSec }),
+    }),
+  deleteNote: (id: string) => request<void>(`/api/notes/${encodeURIComponent(id)}`, { method: 'DELETE' }),
 };

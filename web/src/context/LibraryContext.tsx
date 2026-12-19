@@ -61,6 +61,13 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const cacheKey = `library:${user?.id ?? ''}`;
   const [loading, setLoading] = useState(true);
 
+  // Show the copy saved on this device right away; the server's answer replaces it.
+  useEffect(() => {
+    void kvGet<LibrarySnapshot>(cacheKey).then((cached) => {
+      if (cached) setLibrary((prev) => (prev === EMPTY_LIBRARY ? cached : prev));
+    });
+  }, [cacheKey]);
+
   const refresh = useCallback(async () => {
     try {
       const snap = await api.getLibrary();

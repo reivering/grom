@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { ArrowDownCircle, Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plus, Trash2, User } from 'lucide-react';
+import { ArrowDownCircle, Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plus, Radio, Trash2, User } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -26,6 +26,7 @@ interface RowActions {
   toggle: () => void;
   like: (t: Track) => void;
   enqueue: (t: Track) => void;
+  radio: (t: Track) => void;
   addToPlaylist: (playlistId: string, t: Track) => Promise<unknown> | void;
   remove: (id: string) => void;
   menu: (key: string | null) => void;
@@ -184,6 +185,20 @@ const TrackRow = React.memo(function TrackRow({
           <button
             onClick={(e) => {
               e.stopPropagation();
+              a.radio(track);
+            }}
+            title="Start radio"
+            aria-label={`Start radio from ${track.title}`}
+            className="hidden md:inline-flex p-1 text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100 transition-opacity"
+          >
+            <Radio size={14} />
+          </button>
+        )}
+
+        {!isDeviceTrack(track) && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
               if (dl === 'done') a.undownload(track.id);
               else if (dl !== 'queued' && dl !== 'downloading') a.download(track);
             }}
@@ -273,7 +288,7 @@ export const TrackList: React.FC<TrackListProps> = ({
   onRemoveTrack,
   onArtistClick,
 }) => {
-  const { currentTrack, isPlaying, playTrack, togglePlay, enqueue, playNext } = usePlayer();
+  const { currentTrack, isPlaying, playTrack, togglePlay, enqueue, playNext, startRadio } = usePlayer();
   const { library, isLiked, toggleLike, addTrackToPlaylist } = useLibrary();
   const [menuTrackId, setMenuTrackId] = useState<string | null>(null);
   const [sheetTrack, setSheetTrack] = useState<Track | null>(null);
@@ -282,8 +297,8 @@ export const TrackList: React.FC<TrackListProps> = ({
 
   // Stable callbacks for memoized rows (they read the latest props/state through a ref), so a
   // 1000-song list doesn't re-render every row on each player tick or when a song starts.
-  const latest = useRef({ tracks, singleTrackPlay, playTrack, togglePlay, enqueue, toggleLike, addTrackToPlaylist, onRemoveTrack, onArtistClick });
-  latest.current = { tracks, singleTrackPlay, playTrack, togglePlay, enqueue, toggleLike, addTrackToPlaylist, onRemoveTrack, onArtistClick };
+  const latest = useRef({ tracks, singleTrackPlay, playTrack, togglePlay, enqueue, startRadio, toggleLike, addTrackToPlaylist, onRemoveTrack, onArtistClick });
+  latest.current = { tracks, singleTrackPlay, playTrack, togglePlay, enqueue, startRadio, toggleLike, addTrackToPlaylist, onRemoveTrack, onArtistClick };
   const actions = useMemo<RowActions>(
     () => ({
       play: (idx) => {
@@ -296,6 +311,7 @@ export const TrackList: React.FC<TrackListProps> = ({
       toggle: () => latest.current.togglePlay(),
       like: (t) => void latest.current.toggleLike(t),
       enqueue: (t) => latest.current.enqueue(t),
+      radio: (t) => latest.current.startRadio(t),
       addToPlaylist: (id, t) => latest.current.addTrackToPlaylist(id, t),
       remove: (id) => latest.current.onRemoveTrack?.(id),
       menu: (key) => setMenuTrackId(key),
@@ -418,6 +434,18 @@ export const TrackList: React.FC<TrackListProps> = ({
                   >
                     <Heart size={22} fill={isLiked(sheetTrack.id) ? 'currentColor' : 'none'} />
                     <span className="text-[15px]">{isLiked(sheetTrack.id) ? 'Remove from Liked Songs' : 'Add to Liked Songs'}</span>
+                  </button>
+                )}
+                {!isDeviceTrack(sheetTrack) && (
+                  <button
+                    onClick={() => {
+                      startRadio(sheetTrack);
+                      setSheetTrack(null);
+                    }}
+                    className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                  >
+                    <Radio size={22} />
+                    <span className="text-[15px]">Start radio</span>
                   </button>
                 )}
                 <button

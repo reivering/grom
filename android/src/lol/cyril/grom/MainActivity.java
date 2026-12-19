@@ -3,7 +3,9 @@ package lol.cyril.grom;
 import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
+import android.app.PendingIntent;
 import android.content.Intent;
+import android.content.pm.PackageInstaller;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.webkit.ValueCallback;
@@ -32,6 +34,9 @@ import android.widget.FrameLayout;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
 import java.util.HashMap;
 import java.util.Map;
 
@@ -304,6 +309,78 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public void stop() {
             runOnUiThread(() -> PlaybackService.stop(MainActivity.this));
+        }
+
+        @JavascriptInterface
+        public String appVersion() {
+            try {
+                return getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            } catch (PackageManager.NameNotFoundException e) {
+                return "";
+            }
+        }
+
+        /** Download the APK at url and hand it to the system installer (same signing key = in-place update). */
+        @JavascriptInterface
+        public void installUpdate(String url) {
+            if (!url.startsWith("https://github.com/reivering/grom/releases/")) return;
+            if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
+                runOnUiThread(() -> {
+                    Toast.makeText(MainActivity.this, "Allow Grom to install updates, then tap Update again", Toast.LENGTH_LONG).show();
+                    startActivity(new Intent(android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                            Uri.parse("package:" + getPackageName())));
+                });
+                updateDone("blocked");
+                return;
+            }
+            new Thread(() -> {
+                PackageInstaller installer = getPackageManager().getPackageInstaller();
+                int id = -1;
+                try {
+                    id = installer.createSession(new PackageInstaller.SessionParams(
+                            PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+                    try (PackageInstaller.Session session = installer.openSession(id)) {
+                        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
+                        try (InputStream in = conn.getInputStream();
+                             OutputStream out = session.openWrite("grom.apk", 0, conn.getContentLengthLong())) {
+                            byte[] buf = new byte[65536];
+                            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                            session.fsync(out);
+                        }
+                        Intent status = new Intent(MainActivity.this, MainActivity.class).setAction(ACTION_INSTALL_STATUS);
+                        PendingIntent pi = PendingIntent.getActivity(MainActivity.this, 0, status,
+                                PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
+                        session.commit(pi.getIntentSender());
+                    }
+                } catch (Exception e) {
+                    if (id != -1) installer.abandonSession(id);
+                    runOnUiThread(() -> Toast.makeText(MainActivity.this, "Update download failed", Toast.LENGTH_LONG).show());
+                    updateDone("failed");
+                }
+            }).start();
+        }
+    }
+
+    private static final String ACTION_INSTALL_STATUS = "lol.cyril.grom.INSTALL_STATUS";
+
+    private void updateDone(String result) {
+        runOnUiThread(() -> {
+            if (webView != null) webView.evaluateJavascript(
+                    "window.__gromUpdate && window.__gromUpdate('" + result + "')", null);
+        });
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        if (!ACTION_INSTALL_STATUS.equals(intent.getAction())) return;
+        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+            if (confirm != null) startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+        } else if (status != PackageInstaller.STATUS_SUCCESS) {
+            // Includes the user tapping Cancel on the system install dialog.
+            updateDone("failed");
         }
     }
 

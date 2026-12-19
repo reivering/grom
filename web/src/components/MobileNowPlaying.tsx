@@ -22,6 +22,7 @@ import { isDeviceTrack } from '../lib/localFiles';
 import { useTrackLyrics } from '../views/LyricsView';
 import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
+import { NoteMarkers, SongNotes } from './SongNotes';
 import { TrackCredits } from './TrackCredits';
 
 interface MobileNowPlayingProps {
@@ -54,6 +55,9 @@ const Scrubber: React.FC = () => {
           } as React.CSSProperties
         }
       />
+      <div className="relative h-0 -mt-[9px] mb-[9px]">
+        <NoteMarkers />
+      </div>
       <div className="flex justify-between text-[11px] text-white/65 tabular-nums mt-0.5">
         <span>{formatTime(currentTime)}</span>
         <span>{formatTime(duration)}</span>
@@ -349,6 +353,7 @@ export const MobileNowPlaying: React.FC<MobileNowPlayingProps> = ({
             </div>
           )}
 
+          <SongNotes className="rounded-xl p-4 mb-8 bg-white/10" />
           {currentTrack && <TrackCredits track={currentTrack} className="rounded-xl p-4 mb-8 bg-white/10" />}
         </div>
       </div>

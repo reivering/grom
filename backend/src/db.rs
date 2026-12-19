@@ -99,6 +99,16 @@ pub struct CreatePlaylistInput {
     pub tracks: Option<Vec<Track>>,
 }
 
+#[derive(Clone, Debug, Serialize)]
+pub struct SongNote {
+    pub id: String,
+    pub author: String,
+    pub mine: bool,
+    pub at_sec: Option<u32>,
+    pub body: String,
+    pub created_at: i64,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct SaveAlbumInput {
     pub id: String,
@@ -229,6 +239,16 @@ impl Database {
                 expires_at INTEGER NOT NULL,
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
+
+            CREATE TABLE IF NOT EXISTS song_notes (
+                id TEXT PRIMARY KEY,
+                song_key TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                at_sec INTEGER,
+                body TEXT NOT NULL,
+                created_at INTEGER NOT NULL
+            );
+            CREATE INDEX IF NOT EXISTS song_notes_by_song ON song_notes (song_key);
 
             CREATE TABLE IF NOT EXISTS user_liked_tracks (
                 user_id TEXT NOT NULL,
@@ -946,6 +966,51 @@ impl Database {
         )
         .map_err(db_err)?;
         Ok(())
+    }
+
+    /// Notes everyone on this server left on a song, timed ones first in song order.
+    pub fn list_song_notes(&self, song_key: &str, viewer_id: &str) -> Result<Vec<SongNote>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT n.id, COALESCE(u.name, 'Someone'), n.user_id = ?2, n.at_sec, n.body, n.created_at
+                 FROM song_notes n LEFT JOIN users u ON u.id = n.user_id
+                 WHERE n.song_key = ?1
+                 ORDER BY n.at_sec IS NULL, n.at_sec, n.created_at",
+            )
+            .map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![song_key, viewer_id], |r| {
+                Ok(SongNote {
+                    id: r.get(0)?,
+                    author: r.get(1)?,
+                    mine: r.get(2)?,
+                    at_sec: r.get(3)?,
+                    body: r.get(4)?,
+                    created_at: r.get(5)?,
+                })
+            })
+            .map_err(db_err)?;
+        rows.collect::<Result<_, _>>().map_err(db_err)
+    }
+
+    pub fn add_song_note(&self, song_key: &str, user_id: &str, at_sec: Option<u32>, body: &str) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute(
+            "INSERT INTO song_notes (id, song_key, user_id, at_sec, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![Uuid::new_v4().to_string(), song_key, user_id, at_sec, body, now_ts()],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Deletes a note only if `user_id` wrote it; returns whether one was deleted.
+    pub fn delete_song_note(&self, id: &str, user_id: &str) -> Result<bool, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let n = conn
+            .execute("DELETE FROM song_notes WHERE id = ?1 AND user_id = ?2", params![id, user_id])
+            .map_err(db_err)?;
+        Ok(n > 0)
     }
 
     /// Computes the user's weighted artist affinity & known track set from plays, likes, playlists, and followed artists.

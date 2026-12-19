@@ -49,6 +49,14 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
 }
 
 fn main() {
+    // WebKitGTK's DMA-BUF renderer leaves old pixels on screen on this setup (Hyprland, Intel
+    // + DisplayLink): the closed lyrics header over the sidebar, the last song in the player bar.
+    // It only felt laggy while the lyrics view had a 95px CSS blur, which is gone now.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        // SAFETY: set before any other thread starts.
+        unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
+    }
     let event_loop = EventLoop::new();
 
     let window = WindowBuilder::new()

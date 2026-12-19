@@ -5,6 +5,7 @@ import { BottomNav } from './components/BottomNav';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { ImportModal } from './components/ImportModal';
 import { InstallBanner } from './components/InstallBanner';
+import { UpdateBanner } from './components/UpdateBanner';
 import { MiniPlayer } from './components/MiniPlayer';
 import { MobileNowPlaying } from './components/MobileNowPlaying';
 import { ProfileSheet } from './components/ProfileSheet';
@@ -128,6 +129,7 @@ const AppShell: React.FC = () => {
   return (
     <div className="h-[100dvh] w-screen bg-[#121212] md:bg-black text-white flex flex-col overflow-hidden">
       <InstallBanner />
+      <UpdateBanner />
       {/* Main body: Full-stage Lyrics OR Sidebar + Center Viewport + Optional Queue Drawer */}
       <div className="flex-1 min-h-0 flex overflow-hidden">
         {view.kind === 'lyrics' ? (

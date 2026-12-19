@@ -39,6 +39,8 @@ interface PlayerContextValue {
   toggleAutoplay: () => void;
   enqueue: (track: Track) => void;
   playNext: (track: Track) => void;
+  /** Play this song now, followed by songs that sound like it. */
+  startRadio: (track: Track) => void;
   removeFromQueue: (index: number) => void;
   moveInQueue: (from: number, to: number) => void;
   jumpToQueueIndex: (index: number) => void;
@@ -357,7 +359,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [recordPlay]
   );
 
-  const fetchSimilarForQueue = useCallback(async (seed: Track, existingQueue: Track[]): Promise<Track[]> => {
+  const fetchSimilarForQueue = useCallback(async (seed: Track, existingQueue: Track[], limit = 8): Promise<Track[]> => {
     if (autoplayFetchingRef.current) return [];
     autoplayFetchingRef.current = true;
     setIsFetchingAutoplay(true);
@@ -367,7 +369,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         title: seed.title,
         exclude_ids: existingQueue.map((t) => t.id),
         exclude_titles: existingQueue.map((t) => t.title),
-        limit: 8,
+        limit,
       });
       if (similar.length > 0) {
         setQueue((prev) => {
@@ -686,6 +688,18 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [loadAndPlay]
   );
 
+  const startRadio = useCallback(
+    (track: Track) => {
+      unshuffledRef.current = null;
+      setShuffle(false);
+      setQueue([track]);
+      setCurrentIndex(0);
+      loadAndPlay(track);
+      void fetchSimilarForQueue(track, [track], 20);
+    },
+    [loadAndPlay, fetchSimilarForQueue]
+  );
+
   const togglePlay = useCallback(() => {
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
@@ -882,6 +896,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         toggleAutoplay,
         enqueue,
         playNext,
+        startRadio,
         removeFromQueue,
         moveInQueue,
         jumpToQueueIndex,

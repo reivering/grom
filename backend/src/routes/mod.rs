@@ -5,6 +5,7 @@ pub mod health;
 pub mod library;
 pub mod credits;
 pub mod lyrics;
+pub mod notes;
 pub mod resolve;
 pub mod search;
 pub mod stream;

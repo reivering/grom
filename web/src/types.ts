@@ -115,6 +115,16 @@ export interface CreditsResponse {
   writers: string[];
 }
 
+/** A note someone on this server left on a song, optionally at a moment in it. */
+export interface SongNote {
+  id: string;
+  author: string;
+  mine: boolean;
+  at_sec?: number | null;
+  body: string;
+  created_at: number;
+}
+
 export interface LyricsResponse {
   synced_lyrics?: string | null;
   plain_lyrics?: string | null;

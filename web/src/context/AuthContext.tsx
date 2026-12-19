@@ -54,7 +54,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // Server unreachable (no network): keep the last signed-in user so downloaded
       // songs and the cached library still work offline.
       const cached = localStorage.getItem(CACHED_USER_KEY);
-      if (err instanceof TypeError && cached && getAuthToken()) {
+      const noConnection = !(err as { status?: number }).status;
+      if (noConnection && cached && getAuthToken()) {
         try {
           setUser(JSON.parse(cached));
           setNeedsServer(false);

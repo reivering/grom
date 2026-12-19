@@ -21,6 +21,7 @@ import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
+import { NoteMarkers } from './SongNotes';
 import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
 
@@ -191,19 +192,22 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
           <span className="text-[11px] text-[#777] tabular-nums w-9 text-right">
             {formatTime(currentTime)}
           </span>
-          <input
-            type="range"
-            min={0}
-            max={duration || 1}
-            step={0.5}
-            value={Math.min(currentTime, duration || 1)}
-            disabled={!currentTrack}
-            onChange={(e) => seek(Number(e.target.value))}
-            style={{
-              background: `linear-gradient(to right, #ffffff ${progressPct}%, #2a2a2a ${progressPct}%)`,
-            }}
-            className="oled-slider flex-1 h-[3px] rounded-full"
-          />
+          <div className="relative flex-1 flex items-center">
+            <input
+              type="range"
+              min={0}
+              max={duration || 1}
+              step={0.5}
+              value={Math.min(currentTime, duration || 1)}
+              disabled={!currentTrack}
+              onChange={(e) => seek(Number(e.target.value))}
+              style={{
+                background: `linear-gradient(to right, #ffffff ${progressPct}%, #2a2a2a ${progressPct}%)`,
+              }}
+              className="oled-slider w-full h-[3px] rounded-full"
+            />
+            <NoteMarkers />
+          </div>
           <span className="text-[11px] text-[#777] tabular-nums w-9">
             {formatTime(duration)}
           </span>

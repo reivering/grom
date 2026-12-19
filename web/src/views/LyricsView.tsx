@@ -3,8 +3,10 @@ import { Loader2, Mic2, Minimize2 } from 'lucide-react';
 import { api, getTrackCoverUrl } from '../api';
 import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
+import { SongNotes } from '../components/SongNotes';
 import { TrackCredits } from '../components/TrackCredits';
 import { usePlayer } from '../context/PlayerContext';
+import { useCoverColor } from '../lib/coverColor';
 import { parseLrc } from '../lib/format';
 import type { LyricsResponse } from '../types';
 
@@ -79,6 +81,8 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   onArtistClick,
 }) => {
   const { currentTrack, seek } = usePlayer();
+  // A soft glow in the cover's color. A big CSS blur of the cover glitches and lags in the Linux desktop app.
+  const coverColor = useCoverColor(getTrackCoverUrl(currentTrack));
   const { lyrics, loading, syncedLines, activeIndex } = useTrackLyrics();
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const activeRef = useRef<HTMLButtonElement | null>(null);
@@ -207,13 +211,15 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   // Full-stage Cinema Lyrics view matching the screenshot
   return (
     <div className="relative w-full h-full overflow-hidden bg-[#1a1a1a] select-none flex flex-col">
-      {/* Ambient blurred album-art background */}
+      {/* Ambient glow in the cover's color */}
       {getTrackCoverUrl(currentTrack) ? (
-        <img
-          src={getTrackCoverUrl(currentTrack)!}
-          alt=""
+        <div
           aria-hidden="true"
-          className="absolute inset-0 w-full h-full object-cover scale-125 blur-[95px] brightness-[0.38] saturate-[1.15] pointer-events-none transition-all duration-700"
+          className="absolute inset-0 pointer-events-none"
+          style={{
+            opacity: 0.55,
+            background: `radial-gradient(ellipse at 25% 35%, ${coverColor} 0%, transparent 65%), radial-gradient(ellipse at 80% 75%, ${coverColor} 0%, transparent 60%)`,
+          }}
         />
       ) : (
         <div className="absolute inset-0 bg-gradient-to-br from-[#2a2a2a] via-[#1c1c1c] to-[#111111] pointer-events-none" />
@@ -256,6 +262,7 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
                   <ArtistLinks artist={currentTrack.artist} onArtistClick={onArtistClick} />
                 </div>
               </div>
+              <SongNotes className="mt-5" />
               <TrackCredits track={currentTrack} title={false} className="mt-5 hidden lg:block" />
             </div>
 

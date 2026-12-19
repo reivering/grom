@@ -17,6 +17,7 @@ import {
 import { useLibrary } from '../context/LibraryContext';
 import { getTrackCoverUrl } from '../api';
 import { usePlayer } from '../context/PlayerContext';
+import { useCoverColor } from '../lib/coverColor';
 import { formatTime } from '../lib/format';
 import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
@@ -64,6 +65,7 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [open, onClose]);
+  const coverColor = useCoverColor(getTrackCoverUrl(currentTrack));
 
   if (!open) return null;
 
@@ -75,15 +77,15 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
 
   return (
     <div className="fixed inset-0 bg-[#0b0b0c] z-50 flex flex-col justify-between p-5 sm:p-12 select-none overflow-hidden">
-      {/* Ambient blurred cover backdrop matching LyricsView */}
-      {coverUrl && (
-        <img
-          src={coverUrl}
-          alt=""
-          aria-hidden
-          className="pointer-events-none absolute inset-0 w-full h-full object-cover scale-125 blur-[96px] opacity-30 saturate-125"
-        />
-      )}
+      {/* Ambient glow in the cover's color, matching LyricsView */}
+      <div
+        aria-hidden
+        className="pointer-events-none absolute inset-0"
+        style={{
+          opacity: 0.35,
+          background: `radial-gradient(ellipse at 25% 35%, ${coverColor} 0%, transparent 65%), radial-gradient(ellipse at 80% 75%, ${coverColor} 0%, transparent 60%)`,
+        }}
+      />
       <div
         aria-hidden
         className="pointer-events-none absolute inset-0"

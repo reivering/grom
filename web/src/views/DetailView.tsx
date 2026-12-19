@@ -4,11 +4,26 @@ import { api, openArtistByName } from '../api';
 import { CoverArt } from '../components/CoverArt';
 import { TrackList } from '../components/TrackList';
 import { DownloadButton } from '../components/DownloadButton';
-import { useDownloadedTracks } from '../lib/downloads';
+import { kvGet, kvSet, useDownloadedTracks } from '../lib/downloads';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
 import type { AppView, LinkResource, PlaylistDetail, Track } from '../types';
+
+/** Fetch a page and keep a copy on the device, so it still opens with no connection. */
+async function withOfflineCopy<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+  try {
+    const data = await fetcher();
+    void kvSet(key, data);
+    return data;
+  } catch (err) {
+    // Only for "no connection"; a real server error (it has a status) still shows.
+    const copy = (err as { status?: number }).status ? undefined : await kvGet<T>(key);
+    if (copy) return copy;
+    throw err;
+  }
+}
+
 
 interface DetailViewProps {
   view: Extract<AppView, { kind: 'liked' | 'downloads' | 'playlist' | 'album' | 'artist' | 'mix' }>;
@@ -52,19 +67,19 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     const load = async () => {
       try {
         if (view.kind === 'playlist') {
-          const data = await api.getPlaylist(view.id);
+          const data = await withOfflineCopy(`page:playlist:${view.id}`, () => api.getPlaylist(view.id));
           if (!cancelled) {
             setPlaylist(data);
             setResource(null);
           }
         } else if (view.kind === 'album') {
-          const data = await api.getDeezerAlbum(view.id);
+          const data = await withOfflineCopy(`page:album:${view.id}`, () => api.getDeezerAlbum(view.id));
           if (!cancelled) {
             setResource(data);
             setPlaylist(null);
           }
         } else if (view.kind === 'artist') {
-          const data = await api.getDeezerArtist(view.id);
+          const data = await withOfflineCopy(`page:artist:${view.id}`, () => api.getDeezerArtist(view.id));
           if (!cancelled) {
             setResource(data);
             setPlaylist(null);
@@ -127,6 +142,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
   let kindLabel = '';
   let title = '';
   let subtitle = '';
+  let description: string | null | undefined = null;
   let coverUrl: string | null | undefined = null;
   let tracks: Track[] = [];
   let isArtist = false;
@@ -157,6 +173,8 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
       .filter(Boolean)
       .join(' • ');
     coverUrl = playlist.cover_url;
+    // Spotify descriptions carry HTML (links, &amp;): show them as plain text.
+    description = playlist.description && new DOMParser().parseFromString(playlist.description, 'text/html').body.textContent;
     tracks = playlist.tracks;
   } else if (resource) {
     isArtist = view.kind === 'artist';
@@ -239,6 +257,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
         )}
 
         <div className="px-4">
+          {description && <p className="text-[13px] text-[#a7a7a7] mt-2 line-clamp-3 whitespace-pre-line">{description}</p>}
           {subtitle && <div className="text-[13px] text-[#a7a7a7] mt-2">{kindLabel} • {subtitle}</div>}
           <div className="flex items-center gap-1 mt-2">
             {view.kind === 'artist' && resource && (
@@ -355,6 +374,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
           <h1 className="text-[26px] sm:text-[32px] font-bold tracking-tight text-white leading-tight truncate">
             {title}
           </h1>
+          {description && <p className="text-[13px] text-[#a7a7a7] mt-2 max-w-[640px] line-clamp-2 whitespace-pre-line">{description}</p>}
           {subtitle && <div className="text-[13px] text-[#8e8e8e] mt-1.5">{subtitle}</div>}
 
           {/* Action buttons */}
