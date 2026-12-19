@@ -102,7 +102,22 @@ public class MainActivity extends Activity {
                 fileCallback = callback;
                 Intent intent = new Intent(Intent.ACTION_OPEN_DOCUMENT);
                 intent.addCategory(Intent.CATEGORY_OPENABLE);
-                intent.setType("audio/*");
+                // Audio pickers (Local files) filter to audio; anything else (e.g. the
+                // CSV playlist import) allows all files, since Android file managers
+                // label .csv inconsistently (text/csv, text/comma-separated-values, ...).
+                boolean audioOnly = false;
+                String[] accept = params.getAcceptTypes();
+                if (accept != null) {
+                    for (String a : accept) {
+                        for (String t : a.split(",")) {
+                            t = t.trim().toLowerCase();
+                            if (t.isEmpty()) continue;
+                            if (t.startsWith("audio/")) { audioOnly = true; }
+                            else if (t.equals(".csv") || t.startsWith("text/")) { audioOnly = false; break; }
+                        }
+                    }
+                }
+                intent.setType(audioOnly ? "audio/*" : "*/*");
                 intent.putExtra(Intent.EXTRA_ALLOW_MULTIPLE,
                         params.getMode() == FileChooserParams.MODE_OPEN_MULTIPLE);
                 try {
