@@ -2,6 +2,10 @@
  * Offline downloads. Songs are fetched whole from the server (which pulls them from
  * YouTube in parallel, so a song takes about a second) and kept in this device's
  * IndexedDB. Downloaded songs play from the device with no network at all.
+ *
+ * Linux desktop app: WebKitGTK can't play blob: audio, so there the audio goes to files
+ * on disk through the app (PUT grom://localhost/__dl/<id>) and plays from the app's
+ * private loopback server (window.__GROM_DL_BASE__). IndexedDB keeps only the metadata.
  */
 import { useEffect, useState } from 'react';
 import { apiUrl, getAuthToken, getTrackCoverUrl } from '../api';
@@ -13,10 +17,31 @@ const STORE = 'tracks';
 const KV = 'kv';
 const PARALLEL = 3;
 
+const DISK_BASE: string | undefined = (window as unknown as { __GROM_DL_BASE__?: string }).__GROM_DL_BASE__;
+const diskPath = (id: string) => `/__dl/${encodeURIComponent(id)}`;
+
+async function writeToDisk(id: string, blob: Blob): Promise<void> {
+  // Send raw bytes: WebKitGTK drops Blob bodies on custom-scheme requests.
+  const res = await fetch(diskPath(id), { method: 'PUT', body: new Uint8Array(await blob.arrayBuffer()) });
+  if (!res.ok) throw new Error(`disk write failed (${res.status})`);
+}
+
+/** Move audio still held in IndexedDB onto disk (downloads made before this existed). */
+async function migrateToDisk(d: StoredDownload): Promise<boolean> {
+  if (!DISK_BASE || !d.blob) return true;
+  try {
+    await writeToDisk(d.id, d.blob);
+    await run(STORE, 'readwrite', (s) => s.put({ ...d, blob: null }));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 interface StoredDownload {
   id: string;
   track: Track;
-  blob: Blob;
+  blob: Blob | null; // null when the audio lives on disk (Linux desktop app)
   cover?: Blob | null;
   size: number;
   added_at: number;
@@ -84,6 +109,14 @@ const ready: Promise<void> = (async () => {
   }
   loaded = true;
   notify();
+  if (DISK_BASE) {
+    // One by one, so only one song's bytes are in memory at a time.
+    const ids = [...done.keys()];
+    for (const id of ids) {
+      const d = await run<StoredDownload | undefined>(STORE, 'readonly', (s) => s.get(id)).catch(() => undefined);
+      if (d?.blob) await migrateToDisk(d);
+    }
+  }
 })();
 
 const coverUrls = new Map<string, string>();
@@ -110,6 +143,11 @@ export async function getDownloadedAudioUrl(id: string): Promise<string | null> 
   if (cached) return cached;
   const d = await run<StoredDownload | undefined>(STORE, 'readonly', (s) => s.get(id)).catch(() => undefined);
   if (!d) return null;
+  if (DISK_BASE) {
+    if (d.blob && !(await migrateToDisk(d))) return null;
+    return DISK_BASE + encodeURIComponent(id);
+  }
+  if (!d.blob) return null;
   const url = URL.createObjectURL(d.blob);
   audioUrls.set(id, url);
   return url;
@@ -150,10 +188,11 @@ async function downloadOne(track: Track): Promise<void> {
       const blob = await res.blob();
       if (blob.size === 0) throw new Error('empty');
       const dur = Number(res.headers.get('X-Grom-Duration')) || null;
+      if (DISK_BASE) await writeToDisk(track.id, blob);
       const stored: StoredDownload = {
         id: track.id,
         track: { ...track, duration_sec: track.duration_sec ?? dur },
-        blob,
+        blob: DISK_BASE ? null : blob,
         cover,
         size: blob.size,
         added_at: Date.now(),
@@ -216,6 +255,7 @@ export async function removeDownloads(ids: string[]): Promise<void> {
     if (pending.get(id) === 'queued' || pending.get(id) === 'failed') pending.delete(id);
     if (!done.has(id)) continue;
     await run(STORE, 'readwrite', (s) => s.delete(id)).catch(() => {});
+    if (DISK_BASE) await fetch(diskPath(id), { method: 'DELETE' }).catch(() => {});
     done.delete(id);
     for (const m of [audioUrls, coverUrls]) {
       const u = m.get(id);

@@ -2,7 +2,7 @@ import Hls from 'hls.js';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { prewarmTrack } from '../lib/prewarm';
 import { getDownloadedAudioUrl, isDownloaded } from '../lib/downloads';
-import { api, buildHlsUrl, buildStreamUrl } from '../api';
+import { api, buildHlsUrl, buildStreamUrl, getTrackCoverUrl } from '../api';
 import { getDeviceAudioUrl, isDeviceTrack } from '../lib/localFiles';
 import { formatCodecBadge } from '../lib/format';
 import type { Track } from '../types';
@@ -42,6 +42,31 @@ interface PlayerContextValue {
   removeFromQueue: (index: number) => void;
   jumpToQueueIndex: (index: number) => void;
   clearUpcoming: () => void;
+}
+
+/** Cover for the Android media notification: an http(s) URL Android fetches itself, or for
+ *  on-device covers (blob:) a small JPEG data URL. */
+async function nativeArtFor(track: Track): Promise<string> {
+  const url = getTrackCoverUrl(track);
+  if (!url) return '';
+  if (!url.startsWith('blob:') && !url.startsWith('data:')) {
+    try {
+      return new URL(url, window.location.href).href;
+    } catch {
+      return '';
+    }
+  }
+  try {
+    const bmp = await createImageBitmap(await (await fetch(url)).blob());
+    const size = Math.min(512, Math.max(bmp.width, bmp.height));
+    const c = document.createElement('canvas');
+    c.width = size;
+    c.height = size;
+    c.getContext('2d')!.drawImage(bmp, 0, 0, size, size);
+    return c.toDataURL('image/jpeg', 0.9);
+  } catch {
+    return '';
+  }
 }
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
@@ -93,7 +118,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   stateRef.current = { queue, currentIndex, shuffle, repeat, autoplay };
 
   const loadAndPlay = useCallback(
-    (track: Track) => {
+    (track: Track, opts?: { stream?: boolean }) => {
       const audio = audioRef.current;
       if (!audio) return;
       setError(null);
@@ -108,15 +133,23 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       }
 
       // On-device files and downloaded songs: play straight from local storage.
-      const downloaded = !isDeviceTrack(track) && isDownloaded(track.id);
+      const downloaded = !opts?.stream && !isDeviceTrack(track) && isDownloaded(track.id);
       if (isDeviceTrack(track) || downloaded) {
         const id = ++loadIdRef.current;
-        recoverRef.current = null;
+        // A downloaded song that won't play from the device: stream it instead.
+        const streamInstead = () => {
+          if (loadIdRef.current === id) loadAndPlay(track, { stream: true });
+        };
+        recoverRef.current = downloaded ? streamInstead : null;
         wantPlayRef.current = true;
         audio.removeAttribute('src');
         if (downloaded) setCodecLabel('Opus');
         void (downloaded ? getDownloadedAudioUrl(track.id) : getDeviceAudioUrl(track.id)).then((url) => {
           if (loadIdRef.current !== id) return;
+          if (!url && downloaded) {
+            streamInstead();
+            return;
+          }
           if (!url) {
             setError('File no longer on this device');
             setIsBuffering(false);
@@ -131,6 +164,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
               if (downloaded) recordPlay(track);
             })
             .catch((err) => {
+              if (downloaded && err?.name !== 'AbortError' && err?.name !== 'NotAllowedError') {
+                streamInstead();
+                return;
+              }
               if (err?.name !== 'AbortError') {
                 setError('Failed to play local file');
                 setIsPlaying(false);
@@ -502,18 +539,57 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     navigator.mediaSession.setActionHandler('previoustrack', prev);
   }, [currentTrack, next, prev]);
 
-  // Android app: keep the foreground "now playing" service (and its notification) in sync.
-  // While playing or reconnecting it holds wake/Wi-Fi locks so playback survives screen-off.
-  useEffect(() => {
-    const native = (window as unknown as { GromNative?: { update: (t: string, a: string, p: boolean) => void } })
-      .GromNative;
-    if (!native || !currentTrack) return;
-    try {
-      native.update(currentTrack.title, currentTrack.artist, isPlaying || isBuffering);
-    } catch {
-      /* bridge unavailable */
+  // Android app: keep the system media player (notification, lock screen, quick settings)
+  // in sync: title, artist, album, cover, length, position and play state. While playing
+  // or reconnecting the service also holds wake/Wi-Fi locks so playback survives screen-off.
+  const nativeArtRef = useRef<{ id: string; art: string } | null>(null);
+  const pushNativeRef = useRef<() => void>(() => {});
+  pushNativeRef.current = () => {
+    const native = (window as unknown as { GromNative?: { updateMedia?: (json: string) => void } }).GromNative;
+    if (!native?.updateMedia || !currentTrack) return;
+    const audio = audioRef.current;
+    const track = currentTrack;
+    const send = (art: string) => {
+      const dur = audio && Number.isFinite(audio.duration) ? audio.duration : duration || track.duration_sec || 0;
+      try {
+        native.updateMedia!(
+          JSON.stringify({
+            id: track.id,
+            title: track.title,
+            artist: track.artist,
+            album: track.album ?? '',
+            art,
+            durationMs: Math.round(dur * 1000),
+            positionMs: Math.round((audio?.currentTime ?? 0) * 1000),
+            playing: isPlaying || isBuffering,
+            buffering: isBuffering && !isPlaying,
+          })
+        );
+      } catch {
+        /* bridge unavailable */
+      }
+    };
+    const cached = nativeArtRef.current;
+    if (cached && cached.id === track.id) {
+      send(cached.art);
+      return;
     }
-  }, [currentTrack, isPlaying, isBuffering]);
+    send('');
+    void nativeArtFor(track).then((art) => {
+      nativeArtRef.current = { id: track.id, art };
+      if (art) pushNativeRef.current();
+    });
+  };
+  useEffect(() => {
+    pushNativeRef.current();
+  }, [currentTrack, isPlaying, isBuffering, duration]);
+  useEffect(() => {
+    const audio = audioRef.current;
+    if (!audio) return;
+    const onSeeked = () => pushNativeRef.current();
+    audio.addEventListener('seeked', onSeeked);
+    return () => audio.removeEventListener('seeked', onSeeked);
+  }, []);
 
   const playTrack = useCallback(
     (track: Track, list?: Track[], index?: number) => {
@@ -564,13 +640,20 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     }
   }, [currentTrack, error]);
 
-  // Notification buttons in the Android app call window.__gromMedia('toggle' | 'next' | 'prev').
+  // The Android media notification calls window.__gromMedia('toggle' | 'play' | 'pause' | 'next' | 'prev' | 'seek:<ms>').
   useEffect(() => {
     const w = window as unknown as { __gromMedia?: (cmd: string) => void };
     w.__gromMedia = (cmd: string) => {
+      const audio = audioRef.current;
       if (cmd === 'toggle') togglePlay();
       else if (cmd === 'next') next();
       else if (cmd === 'prev') prev();
+      else if (cmd === 'play' && audio?.paused) togglePlay();
+      else if (cmd === 'pause' && audio && !audio.paused) togglePlay();
+      else if (cmd.startsWith('seek:') && audio) {
+        audio.currentTime = Number(cmd.slice(5)) / 1000;
+        setCurrentTime(audio.currentTime);
+      }
     };
     return () => {
       delete w.__gromMedia;

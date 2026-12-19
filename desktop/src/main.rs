@@ -1,5 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod downloads;
+
 use include_dir::{Dir, include_dir};
 use std::borrow::Cow;
 use tao::{
@@ -62,12 +64,30 @@ fn main() {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("grom-desktop");
     let _ = std::fs::create_dir_all(&data_dir);
+    let downloads_dir = data_dir.join("downloads");
+    // Linux: WebKitGTK can't play blob: audio, so downloads live on disk and play from a
+    // private loopback server (see downloads.rs). Other platforms keep them in IndexedDB.
+    let disk_base = if cfg!(target_os = "linux") {
+        downloads::start_http(downloads_dir.clone())
+    } else {
+        None
+    };
+    let init_script = match &disk_base {
+        Some(base) => format!("window.__TAURI__ = {{ gromDesktop: true }}; window.__GROM_DL_BASE__ = {base:?};"),
+        None => "window.__TAURI__ = { gromDesktop: true };".to_string(),
+    };
     let mut web_context = WebContext::new(Some(data_dir));
 
     let builder = WebViewBuilder::with_web_context(&mut web_context)
         .with_background_color((0, 0, 0, 255))
-        .with_initialization_script("window.__TAURI__ = { gromDesktop: true };")
-        .with_custom_protocol("grom".into(), |_id, req| serve_asset(req.uri().path()))
+        .with_initialization_script(&init_script)
+        .with_custom_protocol("grom".into(), move |_id, req| {
+            if req.uri().path().starts_with(downloads::PREFIX) {
+                downloads::handle(&downloads_dir, &req)
+            } else {
+                serve_asset(req.uri().path())
+            }
+        })
         .with_url("grom://localhost/index.html")
         .with_devtools(cfg!(debug_assertions));
 

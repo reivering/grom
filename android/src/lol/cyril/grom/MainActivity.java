@@ -274,15 +274,30 @@ public class MainActivity extends Activity {
 
     private class PlaybackBridge {
         @JavascriptInterface
-        public void update(String title, String artist, boolean playing) {
+        public void updateMedia(String json) {
+            PlaybackService.Info info = new PlaybackService.Info();
+            try {
+                org.json.JSONObject o = new org.json.JSONObject(json);
+                info.id = o.optString("id", "");
+                info.title = o.optString("title", "Grom");
+                info.artist = o.optString("artist", "");
+                info.album = o.optString("album", "");
+                info.art = o.optString("art", "");
+                info.durationMs = o.optLong("durationMs", 0);
+                info.positionMs = o.optLong("positionMs", 0);
+                info.playing = o.optBoolean("playing", false);
+                info.buffering = o.optBoolean("buffering", false);
+            } catch (org.json.JSONException e) {
+                return;
+            }
             runOnUiThread(() -> {
-                if (playing && !askedNotifications && Build.VERSION.SDK_INT >= 33
+                if (info.playing && !askedNotifications && Build.VERSION.SDK_INT >= 33
                         && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
                         != PackageManager.PERMISSION_GRANTED) {
                     askedNotifications = true;
                     requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4202);
                 }
-                PlaybackService.update(MainActivity.this, title, artist, playing);
+                PlaybackService.update(MainActivity.this, info);
             });
         }
 
