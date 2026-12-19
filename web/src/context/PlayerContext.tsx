@@ -44,10 +44,23 @@ interface PlayerContextValue {
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
 
+// ~2 minutes of retries (1s, 2s, 4s, 8s, then every 10s) before giving up on a stream.
+const MAX_RECOVERY_ATTEMPTS = 15;
+// A stream stuck buffering this long with no error is treated as a dropped connection.
+const STALL_TIMEOUT_MS = 20000;
+
 export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const { recordPlay } = useLibrary();
   const audioRef = useRef<HTMLAudioElement | null>(null);
   const hlsRef = useRef<Hls | null>(null);
+  // Stream recovery state (see loadAndPlay)
+  const loadIdRef = useRef(0);
+  const wantPlayRef = useRef(false);
+  const resumeAtRef = useRef(0);
+  const recoverRef = useRef<(() => void) | null>(null);
+  const recoveryRef = useRef<{ attempts: number; timer: ReturnType<typeof setTimeout> | null; recorded: boolean; mediaFixes: number }>(
+    { attempts: 0, timer: null, recorded: false, mediaFixes: 0 }
+  );
 
   const [queue, setQueue] = useState<Track[]>([]);
   const [currentIndex, setCurrentIndex] = useState<number>(-1);
@@ -94,6 +107,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
       // On-device files: play straight from local storage, never touch the server.
       if (isDeviceTrack(track)) {
+        ++loadIdRef.current;
+        recoverRef.current = null;
+        wantPlayRef.current = true;
         audio.removeAttribute('src');
         void getDeviceAudioUrl(track.id).then((url) => {
           if (!url) {
@@ -125,29 +141,109 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         })
         .catch(() => {});
 
-      const hlsUrl = buildHlsUrl(track);
+      const loadId = ++loadIdRef.current;
+      const rec = recoveryRef.current;
+      if (rec.timer) clearTimeout(rec.timer);
+      recoveryRef.current = { attempts: 0, timer: null, recorded: false, mediaFixes: 0 };
+      wantPlayRef.current = true;
+      resumeAtRef.current = 0;
+      const stale = () => loadIdRef.current !== loadId;
+
       const startPlayback = () => {
+        if (stale() || !wantPlayRef.current) return;
         audio
           .play()
           .then(() => {
+            if (stale()) return;
             setIsPlaying(true);
-            recordPlay(track);
+            if (!recoveryRef.current.recorded) {
+              recoveryRef.current.recorded = true;
+              recordPlay(track);
+            }
           })
           .catch((err) => {
-            if (err?.name !== 'AbortError') {
-              setError('Failed to start playback');
-              setIsPlaying(false);
-              setIsBuffering(false);
-            }
+            if (stale() || err?.name === 'AbortError') return;
+            setIsPlaying(false);
+            setIsBuffering(false);
+            // Autoplay blocked (e.g. app in background): just wait for the user to tap play.
+            if (err?.name === 'NotAllowedError') return;
+            scheduleRecovery();
           });
       };
 
+      // Direct (non-HLS) stream, resuming at `at` seconds.
+      const attachDirect = (at: number) => {
+        if (hlsRef.current) {
+          hlsRef.current.destroy();
+          hlsRef.current = null;
+        }
+        audio.src = buildStreamUrl(track);
+        if (at > 0) {
+          const seekOnce = () => {
+            audio.removeEventListener('loadedmetadata', seekOnce);
+            if (!stale()) audio.currentTime = at;
+          };
+          audio.addEventListener('loadedmetadata', seekOnce);
+        }
+        audio.load();
+        startPlayback();
+      };
+
+      // Connection dropped / stream failed mid-song: keep retrying with backoff from where
+      // we were, instead of giving up. Mobile networks routinely drop for a minute or so.
+      const scheduleRecovery = () => {
+        if (stale()) return;
+        const r = recoveryRef.current;
+        if (r.timer) return; // already scheduled
+        if (r.attempts >= MAX_RECOVERY_ATTEMPTS) {
+          setIsBuffering(false);
+          setIsPlaying(false);
+          setError('Connection lost. Tap play to retry');
+          return;
+        }
+        r.attempts += 1;
+        setError(null);
+        setIsBuffering(true);
+        const delay = Math.min(1000 * 2 ** (r.attempts - 1), 10000);
+        r.timer = setTimeout(() => {
+          r.timer = null;
+          if (stale()) return;
+          if (!navigator.onLine) {
+            scheduleRecovery();
+            return;
+          }
+          const at = audio.currentTime > 0 ? audio.currentTime : resumeAtRef.current;
+          const hls = hlsRef.current;
+          if (hls) {
+            hls.startLoad(at);
+            startPlayback();
+          } else {
+            attachDirect(at);
+          }
+        }, delay);
+      };
+      recoverRef.current = scheduleRecovery;
+
+      const hlsUrl = buildHlsUrl(track);
       if (Hls.isSupported()) {
         const hls = new Hls({
           enableWorker: true,
           lowLatencyMode: false,
-          maxBufferLength: 30,
+          // Audio is small (~4 MB for a 4 min song): buffer far ahead so short
+          // network drops (or the phone throttling a background app) don't stop playback.
+          maxBufferLength: 300,
+          maxMaxBufferLength: 600,
+          maxBufferSize: 120 * 1000 * 1000,
+          backBufferLength: 60,
           startFragPrefetch: true,
+          fragLoadPolicy: {
+            default: {
+              maxTimeToFirstByteMs: 15000,
+              maxLoadTimeMs: 60000,
+              timeoutRetry: { maxNumRetry: 4, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
+              errorRetry: { maxNumRetry: 6, retryDelayMs: 1000, maxRetryDelayMs: 8000 },
+            },
+          },
         });
         hlsRef.current = hls;
         hls.loadSource(hlsUrl);
@@ -156,12 +252,21 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           startPlayback();
         });
         hls.on(Hls.Events.ERROR, (_evt, data) => {
-          if (data.fatal) {
-            hls.destroy();
-            hlsRef.current = null;
-            audio.src = buildStreamUrl(track);
-            audio.load();
-            startPlayback();
+          if (stale() || !data.fatal) return;
+          const r = recoveryRef.current;
+          if (data.type === Hls.ErrorTypes.NETWORK_ERROR) {
+            if (data.details === Hls.ErrorDetails.MANIFEST_LOAD_ERROR || data.details === Hls.ErrorDetails.MANIFEST_PARSING_ERROR) {
+              // No HLS for this track (or manifest failed): use the direct stream.
+              attachDirect(resumeAtRef.current);
+            } else {
+              scheduleRecovery();
+            }
+          } else if (data.type === Hls.ErrorTypes.MEDIA_ERROR && r.mediaFixes < 2) {
+            r.mediaFixes += 1;
+            if (r.mediaFixes === 2) hls.swapAudioCodec();
+            hls.recoverMediaError();
+          } else {
+            attachDirect(audio.currentTime || resumeAtRef.current);
           }
         });
       } else if (audio.canPlayType('application/vnd.apple.mpegurl')) {
@@ -169,9 +274,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         audio.load();
         startPlayback();
       } else {
-        audio.src = buildStreamUrl(track);
-        audio.load();
-        startPlayback();
+        attachDirect(0);
       }
     },
     [recordPlay]
@@ -284,21 +387,51 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     audio.volume = volume;
     audioRef.current = audio;
 
-    const onTimeUpdate = () => setCurrentTime(audio.currentTime || 0);
+    let stallTimer: ReturnType<typeof setTimeout> | null = null;
+    const clearStall = () => {
+      if (stallTimer) clearTimeout(stallTimer);
+      stallTimer = null;
+    };
+    const onTimeUpdate = () => {
+      if (audio.currentTime > 0) resumeAtRef.current = audio.currentTime;
+      setCurrentTime(audio.currentTime || 0);
+    };
     const onDurationChange = () => {
       if (Number.isFinite(audio.duration) && audio.duration > 0) {
         setDuration(audio.duration);
       }
     };
     const onPlaying = () => {
+      clearStall();
+      recoveryRef.current.attempts = 0;
+      setError(null);
       setIsPlaying(true);
       setIsBuffering(false);
     };
     const onPause = () => setIsPlaying(false);
-    const onWaiting = () => setIsBuffering(true);
-    const onCanPlay = () => setIsBuffering(false);
-    const onEnded = () => next();
+    const onWaiting = () => {
+      setIsBuffering(true);
+      clearStall();
+      stallTimer = setTimeout(() => {
+        stallTimer = null;
+        if (wantPlayRef.current && audio.readyState < 3) recoverRef.current?.();
+      }, STALL_TIMEOUT_MS);
+    };
+    const onCanPlay = () => {
+      clearStall();
+      setIsBuffering(false);
+    };
+    const onEnded = () => {
+      clearStall();
+      next();
+    };
     const onError = () => {
+      // Ignore errors from clearing src, and let hls.js handle its own errors.
+      if (!audio.getAttribute('src') || hlsRef.current) return;
+      if (recoverRef.current && wantPlayRef.current) {
+        recoverRef.current();
+        return;
+      }
       setIsBuffering(false);
       setIsPlaying(false);
       setError('Stream unavailable for this track');
@@ -314,6 +447,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     audio.addEventListener('error', onError);
 
     return () => {
+      clearStall();
       audio.pause();
       audio.src = '';
       audio.removeEventListener('timeupdate', onTimeUpdate);
@@ -345,11 +479,30 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       album: currentTrack.album ?? '',
       artwork: currentTrack.cover_url ? [{ src: currentTrack.cover_url, sizes: '512x512' }] : [],
     });
-    navigator.mediaSession.setActionHandler('play', () => audioRef.current?.play());
-    navigator.mediaSession.setActionHandler('pause', () => audioRef.current?.pause());
+    navigator.mediaSession.setActionHandler('play', () => {
+      wantPlayRef.current = true;
+      audioRef.current?.play().catch(() => {});
+    });
+    navigator.mediaSession.setActionHandler('pause', () => {
+      wantPlayRef.current = false;
+      audioRef.current?.pause();
+    });
     navigator.mediaSession.setActionHandler('nexttrack', next);
     navigator.mediaSession.setActionHandler('previoustrack', prev);
   }, [currentTrack, next, prev]);
+
+  // Android app: keep the foreground "now playing" service (and its notification) in sync.
+  // While playing or reconnecting it holds wake/Wi-Fi locks so playback survives screen-off.
+  useEffect(() => {
+    const native = (window as unknown as { GromNative?: { update: (t: string, a: string, p: boolean) => void } })
+      .GromNative;
+    if (!native || !currentTrack) return;
+    try {
+      native.update(currentTrack.title, currentTrack.artist, isPlaying || isBuffering);
+    } catch {
+      /* bridge unavailable */
+    }
+  }, [currentTrack, isPlaying, isBuffering]);
 
   const playTrack = useCallback(
     (track: Track, list?: Track[], index?: number) => {
@@ -385,11 +538,33 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     const audio = audioRef.current;
     if (!audio || !currentTrack) return;
     if (audio.paused) {
+      wantPlayRef.current = true;
+      // Stream died earlier: tapping play retries from where it stopped.
+      if ((audio.error || error) && recoverRef.current) {
+        recoveryRef.current.attempts = 0;
+        setError(null);
+        recoverRef.current();
+        return;
+      }
       audio.play().catch(() => {});
     } else {
+      wantPlayRef.current = false;
       audio.pause();
     }
-  }, [currentTrack]);
+  }, [currentTrack, error]);
+
+  // Notification buttons in the Android app call window.__gromMedia('toggle' | 'next' | 'prev').
+  useEffect(() => {
+    const w = window as unknown as { __gromMedia?: (cmd: string) => void };
+    w.__gromMedia = (cmd: string) => {
+      if (cmd === 'toggle') togglePlay();
+      else if (cmd === 'next') next();
+      else if (cmd === 'prev') prev();
+    };
+    return () => {
+      delete w.__gromMedia;
+    };
+  }, [togglePlay, next, prev]);
 
   // Spacebar shortcut when not typing in an input
   useEffect(() => {

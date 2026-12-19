@@ -19,6 +19,9 @@ import android.view.Window;
 import android.view.WindowInsets;
 import android.view.WindowInsetsController;
 import android.webkit.CookieManager;
+import android.webkit.JavascriptInterface;
+import android.Manifest;
+import android.content.pm.PackageManager;
 import android.webkit.WebChromeClient;
 import android.webkit.WebResourceRequest;
 import android.webkit.WebResourceResponse;
@@ -88,6 +91,14 @@ public class MainActivity extends Activity {
         settings.setUseWideViewPort(true);
         settings.setLoadWithOverviewMode(true);
         settings.setTextZoom(100);
+        // Bridge for the foreground "now playing" service (keeps playback alive with the screen off)
+        webView.addJavascriptInterface(new PlaybackBridge(), "GromNative");
+        PlaybackService.listener = cmd -> runOnUiThread(() -> {
+            if (webView != null) {
+                webView.evaluateJavascript(
+                        "window.__gromMedia && window.__gromMedia('" + cmd + "')", null);
+            }
+        });
 
         CookieManager.getInstance().setAcceptCookie(true);
         CookieManager.getInstance().setAcceptThirdPartyCookies(webView, true);
@@ -259,8 +270,32 @@ public class MainActivity extends Activity {
         handleBack();
     }
 
+    private boolean askedNotifications = false;
+
+    private class PlaybackBridge {
+        @JavascriptInterface
+        public void update(String title, String artist, boolean playing) {
+            runOnUiThread(() -> {
+                if (playing && !askedNotifications && Build.VERSION.SDK_INT >= 33
+                        && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+                    askedNotifications = true;
+                    requestPermissions(new String[]{Manifest.permission.POST_NOTIFICATIONS}, 4202);
+                }
+                PlaybackService.update(MainActivity.this, title, artist, playing);
+            });
+        }
+
+        @JavascriptInterface
+        public void stop() {
+            runOnUiThread(() -> PlaybackService.stop(MainActivity.this));
+        }
+    }
+
     @Override
     protected void onDestroy() {
+        PlaybackService.listener = null;
+        PlaybackService.stop(this);
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {
             getOnBackInvokedDispatcher().unregisterOnBackInvokedCallback(backCallback);
         }

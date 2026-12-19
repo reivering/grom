@@ -77,7 +77,7 @@ javac --release 11 \
     -cp "$PLATFORM" \
     -d "$WORK/classes" \
     "$WORK/gen/lol/cyril/grom/R.java" \
-    "$ROOT/src/lol/cyril/grom/MainActivity.java"
+    "$ROOT"/src/lol/cyril/grom/*.java
 
 # 4. Convert .class files to classes.dex using d8
 d8 --lib "$PLATFORM" \
