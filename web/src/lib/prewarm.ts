@@ -1,5 +1,6 @@
 import { api } from '../api';
 import { isDeviceTrack } from './localFiles';
+import { isDownloaded } from './downloads';
 import type { Track } from '../types';
 
 // Tracks we've already asked the server to resolve recently (server caches the result).
@@ -11,7 +12,7 @@ const WARM_TTL_MS = 20 * 60 * 1000;
  * finger touches a row or the mouse hovers it. The tap then starts in tens of ms.
  */
 export function prewarmTrack(track: Track | null | undefined): void {
-  if (!track || isDeviceTrack(track)) return;
+  if (!track || isDeviceTrack(track) || isDownloaded(track.id)) return;
   const now = Date.now();
   const last = warmed.get(track.id);
   if (last && now - last < WARM_TTL_MS) return;
@@ -31,7 +32,7 @@ export function prewarmHandlers(track: Track | null | undefined) {
 export function prewarmMany(tracks: Track[]): void {
   const now = Date.now();
   const todo = tracks.filter((t) => {
-    if (!t || isDeviceTrack(t)) return false;
+    if (!t || isDeviceTrack(t) || isDownloaded(t.id)) return false;
     const last = warmed.get(t.id);
     return !last || now - last >= WARM_TTL_MS;
   });

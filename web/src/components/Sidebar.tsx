@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  ArrowDownCircle,
   ChevronDown,
   Heart,
   Home,
@@ -13,6 +14,7 @@ import {
   Search,
   X, HardDrive } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
+import { useDownloadedTracks } from '../lib/downloads';
 import type { AppView } from '../types';
 import { CoverArt } from './CoverArt';
 
@@ -35,6 +37,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onOpenImportModal,
 }) => {
   const { library } = useLibrary();
+  const { tracks: downloaded } = useDownloadedTracks();
   const [filter, setFilter] = useState<LibraryFilter>('playlists');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [gridMode, setGridMode] = useState(false);
@@ -290,6 +293,36 @@ export const Sidebar: React.FC<SidebarProps> = ({
                   </div>
                 </div>
                 {!gridMode && <Pin size={12} className="text-[#666] shrink-0 rotate-45" />}
+              </button>
+            )}
+
+            {/* Downloaded for offline */}
+            {downloaded.length > 0 && (!q || 'downloaded'.includes(q)) && (
+              <button
+                onClick={() => onNavigate({ kind: 'downloads' })}
+                className={
+                  gridMode
+                    ? `group flex flex-col gap-1.5 p-1.5 rounded text-left transition-colors ${
+                        view.kind === 'downloads' ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]'
+                      }`
+                    : `group flex items-center gap-3 px-1.5 py-1.5 rounded text-left transition-colors ${
+                        view.kind === 'downloads' ? 'bg-white/[0.08]' : 'hover:bg-white/[0.05]'
+                      }`
+                }
+              >
+                <div
+                  className={`${
+                    gridMode ? 'w-full aspect-square' : 'w-10 h-10'
+                  } rounded bg-gradient-to-br from-[#1ed760] to-[#0b3d22] flex items-center justify-center shrink-0`}
+                >
+                  <ArrowDownCircle size={gridMode ? 24 : 16} className="text-white" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-medium text-white truncate">Downloaded</div>
+                  <div className="text-[11px] text-[#8e8e8e] truncate">
+                    Offline &bull; {downloaded.length} {downloaded.length === 1 ? 'song' : 'songs'}
+                  </div>
+                </div>
               </button>
             )}
 

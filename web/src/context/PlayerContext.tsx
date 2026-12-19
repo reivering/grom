@@ -1,6 +1,7 @@
 import Hls from 'hls.js';
 import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
 import { prewarmTrack } from '../lib/prewarm';
+import { getDownloadedAudioUrl, isDownloaded } from '../lib/downloads';
 import { api, buildHlsUrl, buildStreamUrl } from '../api';
 import { getDeviceAudioUrl, isDeviceTrack } from '../lib/localFiles';
 import { formatCodecBadge } from '../lib/format';
@@ -106,13 +107,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         hlsRef.current = null;
       }
 
-      // On-device files: play straight from local storage, never touch the server.
-      if (isDeviceTrack(track)) {
-        ++loadIdRef.current;
+      // On-device files and downloaded songs: play straight from local storage.
+      const downloaded = !isDeviceTrack(track) && isDownloaded(track.id);
+      if (isDeviceTrack(track) || downloaded) {
+        const id = ++loadIdRef.current;
         recoverRef.current = null;
         wantPlayRef.current = true;
         audio.removeAttribute('src');
-        void getDeviceAudioUrl(track.id).then((url) => {
+        if (downloaded) setCodecLabel('Opus');
+        void (downloaded ? getDownloadedAudioUrl(track.id) : getDeviceAudioUrl(track.id)).then((url) => {
+          if (loadIdRef.current !== id) return;
           if (!url) {
             setError('File no longer on this device');
             setIsBuffering(false);
@@ -122,7 +126,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           audio.load();
           audio
             .play()
-            .then(() => setIsPlaying(true))
+            .then(() => {
+              setIsPlaying(true);
+              if (downloaded) recordPlay(track);
+            })
             .catch((err) => {
               if (err?.name !== 'AbortError') {
                 setError('Failed to play local file');

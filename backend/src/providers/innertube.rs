@@ -41,6 +41,12 @@ impl InnerTubeClient {
         }
     }
 
+    /// Drop the current YouTube session so the next lookup starts a fresh one. Some
+    /// sessions get stream URLs that are refused after the first ~1 MB.
+    pub async fn reset_visitor(&self) {
+        *self.visitor.write().await = None;
+    }
+
     pub async fn warm_visitor_data(&self) {
         if let Err(e) = self.get_visitor_data(false).await {
             tracing::warn!("Failed to pre-warm YouTube visitorData: {e}");
@@ -329,7 +335,8 @@ impl InnerTubeClient {
             .and_then(|v| v.as_array())
             .ok_or_else(|| AppError::Upstream("No adaptiveFormats in player response".into()))?;
 
-        // Pick highest-bitrate audio/mp4 (or audio/webm) format with a direct URL
+        // Pick the best-sounding audio: highest bitrate (normally Opus ~150 kbps, itag 251,
+        // which beats the 128 kbps AAC). Skip DRC/dubbed variants.
         let best = formats
             .iter()
             .filter(|f| {
@@ -337,14 +344,19 @@ impl InnerTubeClient {
                     .and_then(|m| m.as_str())
                     .is_some_and(|m| m.starts_with("audio/"))
                     && f.get("url").and_then(|u| u.as_str()).is_some()
+                    && !f.get("isDrc").and_then(|d| d.as_bool()).unwrap_or(false)
             })
             .max_by_key(|f| {
-                let is_mp4 = f
-                    .get("mimeType")
-                    .and_then(|m| m.as_str())
-                    .is_some_and(|m| m.starts_with("audio/mp4"));
-                let bitrate = f.get("bitrate").and_then(|b| b.as_u64()).unwrap_or(0);
-                (is_mp4, bitrate)
+                let is_original = f
+                    .pointer("/audioTrack/audioIsDefault")
+                    .and_then(|d| d.as_bool())
+                    .unwrap_or(true);
+                let bitrate = f
+                    .get("averageBitrate")
+                    .or_else(|| f.get("bitrate"))
+                    .and_then(|b| b.as_u64())
+                    .unwrap_or(0);
+                (is_original, bitrate)
             })
             .ok_or_else(|| AppError::Upstream("No direct audio format found".into()))?;
 

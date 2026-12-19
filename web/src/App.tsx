@@ -192,6 +192,7 @@ const AppShell: React.FC = () => {
                   />
                 )}
                 {(view.kind === 'liked' ||
+                  view.kind === 'downloads' ||
                   view.kind === 'playlist' ||
                   view.kind === 'album' ||
                   view.kind === 'artist') && (

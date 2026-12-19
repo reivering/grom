@@ -90,6 +90,9 @@ async fn resolve_direct(
         return Ok((hit, true));
     }
 
+    if force_refresh {
+        state.innertube.reset_visitor().await;
+    }
     let direct = if let Some(yt_id) = params.youtube_id.as_ref().filter(|s| !s.is_empty()) {
         state.innertube.get_direct_audio(yt_id).await?
     } else {
@@ -139,30 +142,48 @@ async fn cached_head(state: &AppState, key: &str, url: &str) -> Option<Bytes> {
 }
 
 /// Download and remember the first HEAD_BYTES of a resolved track.
-async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream) {
+/// Returns false if YouTube refused the URL past the start (the cache entry is then dropped).
+async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream) -> bool {
     if cached_head(&state, &key, &resolved.url).await.is_some() {
-        return;
+        return true;
     }
     let end = match resolved.content_length {
         Some(total) if total > 0 => HEAD_BYTES.min(total) - 1,
-        _ => return,
+        _ => return true,
     };
-    let Ok(resp) = state
+    // Also check the end of the file: some YouTube sessions hand out URLs that are
+    // refused after the first ~1 MB. Catch that now, not mid-song.
+    let total = resolved.content_length.unwrap_or(0);
+    let head_req = state
         .http
         .get(&resolved.url)
         .header(header::USER_AGENT, &resolved.user_agent)
         .header(header::RANGE, format!("bytes=0-{end}"))
-        .send()
-        .await
-    else {
-        return;
+        .send();
+    let tail_req = state
+        .http
+        .get(&resolved.url)
+        .header(header::USER_AGENT, &resolved.user_agent)
+        .header(header::RANGE, format!("bytes={}-{}", total.saturating_sub(1024), total - 1))
+        .send();
+    let (head_res, tail_res) = tokio::join!(head_req, tail_req);
+    if let Ok(t) = &tail_res
+        && t.status() == StatusCode::FORBIDDEN
+    {
+        tracing::info!(key = %key, "stream URL refused past the start; starting a fresh YouTube session");
+        state.stream_cache.write().await.remove(&key);
+        state.innertube.reset_visitor().await;
+        return false;
+    }
+    let Ok(resp) = head_res else {
+        return true;
     };
     if resp.status() != StatusCode::PARTIAL_CONTENT {
-        return;
+        return true;
     }
-    let Ok(body) = resp.bytes().await else { return };
+    let Ok(body) = resp.bytes().await else { return true };
     if body.len() as u64 != end + 1 {
-        return;
+        return true;
     }
     let mut cache = state.stream_cache.write().await;
     if let Some(entry) = cache.get_mut(&key)
@@ -170,7 +191,7 @@ async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream
     {
         entry.head = Some(body);
     } else {
-        return;
+        return true;
     }
     // Bound memory: keep heads for at most MAX_HEADS tracks, dropping the oldest first.
     let mut with_head: Vec<(Instant, String)> = cache
@@ -186,6 +207,7 @@ async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream
             }
         }
     }
+    true
 }
 
 /// At most this many tracks keep their first bytes in memory (~256 KB each).
@@ -197,6 +219,25 @@ fn match_key(artist: &str, title: &str) -> String {
         artist.trim().to_lowercase(),
         title.trim().to_lowercase()
     )
+}
+
+/// Resolve a track and fetch its first bytes; if YouTube refuses the URL, try once more
+/// with a fresh session.
+async fn prepare(
+    state: AppState,
+    params: StreamParams,
+    permit: Option<tokio::sync::OwnedSemaphorePermit>,
+) {
+    let key = params.cache_key();
+    for _ in 0..2 {
+        let Ok((resolved, _)) = resolve_direct(&state, &params, false).await else {
+            return;
+        };
+        if prefetch_head(state.clone(), key.clone(), resolved).await {
+            break;
+        }
+    }
+    drop(permit);
 }
 
 #[derive(Deserialize)]
@@ -226,12 +267,7 @@ pub async fn warm(
             if GENERATION.load(Ordering::SeqCst) != generation {
                 return; // superseded by a newer batch
             }
-            let key = params.cache_key();
-            let resolved = resolve_direct(&state, &params, false).await;
-            drop(permit); // the first-bytes download goes to a different host
-            if let Ok((resolved, _)) = resolved {
-                prefetch_head(state, key, resolved).await;
-            }
+            prepare(state, params, Some(permit)).await;
         });
     }
     StatusCode::ACCEPTED
@@ -243,7 +279,14 @@ pub async fn preresolve(
 ) -> Result<Json<PreResolveResponse>, AppError> {
     let key = params.cache_key();
     let (resolved, was_cached) = resolve_direct(&state, &params, false).await?;
-    tokio::spawn(prefetch_head(state.clone(), key.clone(), resolved.clone()));
+    let key2 = key.clone();
+    let state2 = state.clone();
+    let first = resolved.clone();
+    tokio::spawn(async move {
+        if !prefetch_head(state2.clone(), key2, first).await {
+            prepare(state2, params, None).await;
+        }
+    });
     Ok(Json(PreResolveResponse {
         cache_key: key,
         cached: was_cached,
@@ -284,7 +327,8 @@ pub async fn stream_audio(
     let mut upstream = fetch_upstream(&state, &resolved, &req_headers).await?;
 
     // If a cached URL expired early (403/410), refresh once immediately
-    if matches!(upstream.status(), StatusCode::FORBIDDEN | StatusCode::GONE) && was_cached {
+    let _ = was_cached;
+    if matches!(upstream.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
         let (fresh, _) = resolve_direct(&state, &params, true).await?;
         resolved = fresh;
         upstream = fetch_upstream(&state, &resolved, &req_headers).await?;
@@ -326,6 +370,87 @@ pub async fn stream_audio(
     builder
         .body(Body::from_stream(byte_stream))
         .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+/// Whole-file download for offline playback. The server pulls the file from YouTube in
+/// several parallel ranges (one connection is throttled), then sends it in one response.
+pub async fn download_audio(
+    State(state): State<AppState>,
+    Query(params): Query<StreamParams>,
+) -> Result<Response, AppError> {
+    let (mut resolved, _) = resolve_direct(&state, &params, false).await?;
+    let mut attempt = 0;
+    let body = loop {
+        match fetch_whole(&state, &resolved).await {
+            Ok(b) => break b,
+            Err(e) if attempt >= 2 => return Err(e),
+            Err(_) => {
+                attempt += 1;
+                resolved = resolve_direct(&state, &params, true).await?.0;
+            }
+        }
+    };
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, resolved.content_type.as_str())
+        .header(header::CONTENT_LENGTH, body.len())
+        .header(header::CACHE_CONTROL, "no-store")
+        .header("X-Grom-Duration", resolved.duration_sec.unwrap_or(0))
+        .header("Access-Control-Expose-Headers", "X-Grom-Duration")
+        .body(Body::from(body))
+        .map_err(|e| AppError::Internal(e.to_string()))
+}
+
+async fn fetch_whole(state: &AppState, resolved: &DirectAudioStream) -> Result<Bytes, AppError> {
+    const PART: u64 = 512 * 1024;
+    let total = resolved
+        .content_length
+        .filter(|t| *t > 0)
+        .ok_or_else(|| AppError::Upstream("Unknown audio size".into()))?;
+    let ranges: Vec<(u64, u64)> = (0..total)
+        .step_by(PART as usize)
+        .map(|start| (start, (start + PART).min(total) - 1))
+        .collect();
+    let parts = futures_util::stream::iter(ranges.into_iter().map(|(start, end)| {
+        let req = state
+            .http
+            .get(&resolved.url)
+            .header(header::USER_AGENT, &resolved.user_agent)
+            .header(header::RANGE, format!("bytes={start}-{end}"));
+        async move {
+            for attempt in 0..3 {
+                let res = async {
+                    let resp = req.try_clone().expect("no body").send().await?;
+                    if resp.status() != StatusCode::PARTIAL_CONTENT {
+                        return Err(AppError::Upstream(format!(
+                            "Audio download returned HTTP {}",
+                            resp.status()
+                        )));
+                    }
+                    let b = resp.bytes().await?;
+                    if b.len() as u64 != end - start + 1 {
+                        return Err(AppError::Upstream("Short audio chunk".into()));
+                    }
+                    Ok(b)
+                }
+                .await;
+                match res {
+                    Ok(b) => return Ok(b),
+                    Err(e) if attempt == 2 => return Err(e),
+                    Err(_) => tokio::time::sleep(Duration::from_millis(300)).await,
+                }
+            }
+            unreachable!()
+        }
+    }))
+    .buffered(8);
+    use futures_util::StreamExt;
+    let chunks: Vec<Bytes> = parts.try_collect().await?;
+    let mut out = Vec::with_capacity(total as usize);
+    for c in chunks {
+        out.extend_from_slice(&c);
+    }
+    Ok(Bytes::from(out))
 }
 
 const MAX_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MB bounded chunks

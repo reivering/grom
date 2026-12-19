@@ -1,6 +1,7 @@
 import React, { createContext, useCallback, useContext, useEffect, useState } from 'react';
 import {
   api,
+  getAuthToken,
   getServerUrl,
   isNativeApp,
   probeServer,
@@ -26,6 +27,8 @@ interface AuthContextValue {
 
 const AuthContext = createContext<AuthContextValue | null>(null);
 
+const CACHED_USER_KEY = 'grom_cached_user';
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [hasUsers, setHasUsers] = useState(false);
@@ -45,7 +48,21 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       setUser(res.user);
       setHasUsers(res.has_users);
       setNeedsServer(false);
-    } catch {
+      if (res.user) localStorage.setItem(CACHED_USER_KEY, JSON.stringify(res.user));
+      else localStorage.removeItem(CACHED_USER_KEY);
+    } catch (err) {
+      // Server unreachable (no network): keep the last signed-in user so downloaded
+      // songs and the cached library still work offline.
+      const cached = localStorage.getItem(CACHED_USER_KEY);
+      if (err instanceof TypeError && cached && getAuthToken()) {
+        try {
+          setUser(JSON.parse(cached));
+          setNeedsServer(false);
+          return;
+        } catch {
+          // fall through
+        }
+      }
       setUser(null);
       if (isNativeApp()) {
         setNeedsServer(true);
@@ -104,6 +121,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
       // ignore
     }
     setAuthToken(null);
+    localStorage.removeItem(CACHED_USER_KEY);
     setUser(null);
   }, []);
 

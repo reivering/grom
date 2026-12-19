@@ -138,6 +138,7 @@ export type AppView =
   | { kind: 'search'; initialQuery?: string }
   | { kind: 'library' }
   | { kind: 'liked' }
+  | { kind: 'downloads' }
   | { kind: 'playlist'; id: string }
   | { kind: 'album'; id: string; source?: string }
   | { kind: 'artist'; id: string; source?: string }

@@ -1,15 +1,17 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeft, Heart, Loader2, Pin, Play, Shuffle, Trash2 } from 'lucide-react';
+import { ArrowDownCircle, ArrowLeft, Heart, Loader2, Pin, Play, Shuffle, Trash2 } from 'lucide-react';
 import { api, openArtistByName } from '../api';
 import { CoverArt } from '../components/CoverArt';
 import { TrackList } from '../components/TrackList';
+import { DownloadButton } from '../components/DownloadButton';
+import { useDownloadedTracks } from '../lib/downloads';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
 import type { AppView, LinkResource, PlaylistDetail, Track } from '../types';
 
 interface DetailViewProps {
-  view: Extract<AppView, { kind: 'liked' | 'playlist' | 'album' | 'artist' }>;
+  view: Extract<AppView, { kind: 'liked' | 'downloads' | 'playlist' | 'album' | 'artist' }>;
   onNavigate: (view: AppView) => void;
   onBack?: () => void;
 }
@@ -26,6 +28,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     toggleSaveArtist,
   } = useLibrary();
   const { playList } = usePlayer();
+  const { tracks: downloadedTracks } = useDownloadedTracks();
 
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -38,7 +41,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     setError(null);
     setShowAllPopular(false);
 
-    if (view.kind === 'liked') {
+    if (view.kind === 'liked' || view.kind === 'downloads') {
       setLoading(false);
       setPlaylist(null);
       setResource(null);
@@ -81,7 +84,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
   }, [view]);
 
   const headerColor = useCoverColor(
-    view.kind === 'liked'
+    view.kind === 'liked' || view.kind === 'downloads'
       ? null
       : view.kind === 'playlist'
         ? playlist?.cover_url
@@ -131,6 +134,11 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     title = 'Liked Songs';
     subtitle = `${library.liked_tracks.length} ${library.liked_tracks.length === 1 ? 'song' : 'songs'}`;
     tracks = library.liked_tracks;
+  } else if (view.kind === 'downloads') {
+    kindLabel = 'Playlist';
+    title = 'Downloaded';
+    subtitle = `${downloadedTracks.length} ${downloadedTracks.length === 1 ? 'song' : 'songs'} on this device`;
+    tracks = downloadedTracks;
   } else if (view.kind === 'playlist' && playlist) {
     kindLabel = playlist.source === 'local' ? 'Playlist' : `${playlist.source} playlist`;
     title = playlist.title;
@@ -193,6 +201,8 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
               background:
                 view.kind === 'liked'
                   ? 'linear-gradient(180deg, #4a3aa8 0%, #121212 100%)'
+                  : view.kind === 'downloads'
+                  ? 'linear-gradient(180deg, #13703a 0%, #121212 100%)'
                   : `linear-gradient(180deg, ${headerColor} 0%, #121212 100%)`,
             }}
           >
@@ -201,6 +211,10 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
               {view.kind === 'liked' ? (
                 <div className="w-[230px] h-[230px] rounded bg-gradient-to-br from-[#4a2fd6] to-[#9fd4d0] flex items-center justify-center shadow-[0_10px_40px_rgba(0,0,0,0.5)]">
                   <Heart size={80} className="text-white" fill="currentColor" />
+                </div>
+              ) : view.kind === 'downloads' ? (
+                <div className="w-[230px] h-[230px] rounded bg-gradient-to-br from-[#1ed760] to-[#0b3d22] flex items-center justify-center shadow-[0_10px_40px_rgba(0,0,0,0.5)]">
+                  <ArrowDownCircle size={80} className="text-white" />
                 </div>
               ) : (
                 <CoverArt
@@ -278,6 +292,9 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
                 </button>
               </>
             )}
+            {view.kind !== 'artist' && (
+              <DownloadButton tracks={tracks} size={26} className="w-10 h-10 justify-center -ml-1" />
+            )}
             <div className="flex-1" />
             <button
               onClick={() => playList(tracks, 0, true)}
@@ -304,6 +321,10 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
         {view.kind === 'liked' ? (
           <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-md bg-[#141414] border border-white/[0.08] flex items-center justify-center shrink-0">
             <Heart size={44} className="text-white" fill="currentColor" />
+          </div>
+        ) : view.kind === 'downloads' ? (
+          <div className="w-36 h-36 sm:w-40 sm:h-40 rounded-md bg-gradient-to-br from-[#1ed760] to-[#0b3d22] flex items-center justify-center shrink-0">
+            <ArrowDownCircle size={44} className="text-white" />
           </div>
         ) : (
           <CoverArt
@@ -347,6 +368,8 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
               <Shuffle size={14} />
               <span>Shuffle</span>
             </button>
+
+            {view.kind !== 'artist' && <DownloadButton tracks={tracks} size={30} className="ml-1" />}
 
             {view.kind === 'playlist' && playlist && (
               <>

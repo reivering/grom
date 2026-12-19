@@ -1,4 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
+import { kvGet, kvSet } from '../lib/downloads';
+import { useAuth } from './AuthContext';
 import { api } from '../api';
 import type { LibrarySnapshot, PlaylistDetail, Track } from '../types';
 
@@ -55,18 +57,24 @@ const LibraryContext = createContext<LibraryContextValue | null>(null);
 
 export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [library, setLibrary] = useState<LibrarySnapshot>(EMPTY_LIBRARY);
+  const { user } = useAuth();
+  const cacheKey = `library:${user?.id ?? ''}`;
   const [loading, setLoading] = useState(true);
 
   const refresh = useCallback(async () => {
     try {
       const snap = await api.getLibrary();
       setLibrary(snap);
+      void kvSet(cacheKey, snap);
     } catch (err) {
       console.error('Failed to load library:', err);
+      // Offline: show the library as it was last time, so downloads are reachable.
+      const cached = await kvGet<LibrarySnapshot>(cacheKey);
+      if (cached) setLibrary((prev) => (prev === EMPTY_LIBRARY ? cached : prev));
     } finally {
       setLoading(false);
     }
-  }, []);
+  }, [cacheKey]);
 
   useEffect(() => {
     refresh();

@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
-import { HardDrive, Heart, Pin, Plus } from 'lucide-react';
+import { ArrowDownCircle, HardDrive, Heart, Pin, Plus } from 'lucide-react';
 import { CoverArt } from '../components/CoverArt';
 import { Avatar } from '../components/ProfileSheet';
 import { useDeviceTracks } from '../lib/localFiles';
+import { useDownloadedTracks } from '../lib/downloads';
 import { useLibrary } from '../context/LibraryContext';
 import type { AppView } from '../types';
 
@@ -17,6 +18,7 @@ type Filter = 'playlists' | 'albums' | 'artists';
 export const LibraryView: React.FC<LibraryViewProps> = ({ onNavigate, onOpenImportModal, onOpenProfile }) => {
   const { library } = useLibrary();
   const { tracks: deviceTracks } = useDeviceTracks();
+  const { tracks: downloaded } = useDownloadedTracks();
   const [filter, setFilter] = useState<Filter>('playlists');
 
   return (
@@ -72,6 +74,23 @@ export const LibraryView: React.FC<LibraryViewProps> = ({ onNavigate, onOpenImpo
                 </div>
               </div>
             </button>
+
+            {downloaded.length > 0 && (
+              <button
+                onClick={() => onNavigate({ kind: 'downloads' })}
+                className="flex items-center gap-3.5 p-2 rounded-lg active:bg-white/[0.08] text-left w-full"
+              >
+                <div className="w-16 h-16 rounded bg-gradient-to-br from-[#1ed760] to-[#0b3d22] flex items-center justify-center shrink-0">
+                  <ArrowDownCircle size={26} className="text-white" />
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[16px] font-semibold text-white truncate">Downloaded</div>
+                  <div className="text-[13px] text-[#a7a7a7] mt-0.5 truncate">
+                    Offline • {downloaded.length} {downloaded.length === 1 ? 'song' : 'songs'}
+                  </div>
+                </div>
+              </button>
+            )}
 
             <button
               onClick={() => onNavigate({ kind: 'local' })}

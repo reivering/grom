@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plus, Trash2, User } from 'lucide-react';
+import { ArrowDownCircle, Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plus, Trash2, User } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
@@ -7,6 +7,7 @@ import { observeVisibleTracks, prewarmHandlers } from '../lib/prewarm';
 import { formatTime } from '../lib/format';
 import { useBackLayer } from '../lib/backStack';
 import { isDeviceTrack } from '../lib/localFiles';
+import { downloadTracks, getDownloadStatus, removeDownloads, useDownloadsVersion, type DownloadStatus } from '../lib/downloads';
 import type { Track } from '../types';
 import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
@@ -30,6 +31,8 @@ interface RowActions {
   menu: (key: string | null) => void;
   sheet: (t: Track) => void;
   artistClick?: (name: string) => void;
+  download: (t: Track) => void;
+  undownload: (id: string) => void;
 }
 
 interface TrackRowProps {
@@ -43,6 +46,7 @@ interface TrackRowProps {
   showCover: boolean;
   canRemove: boolean;
   playlists: { id: string; title: string }[];
+  dl?: DownloadStatus;
   a: RowActions;
 }
 
@@ -57,6 +61,7 @@ const TrackRow = React.memo(function TrackRow({
   showCover,
   canRemove,
   playlists,
+  dl,
   a,
 }: TrackRowProps) {
   return (
@@ -129,6 +134,12 @@ const TrackRow = React.memo(function TrackRow({
             {track.title}
           </div>
           <div className="text-[13px] md:text-[12px] text-[#a7a7a7] md:text-[#8e8e8e] truncate mt-0.5 md:mt-0">
+            {dl === 'done' && (
+              <ArrowDownCircle size={13} className="inline -mt-0.5 mr-1.5 text-[#1ed760]" fill="#1ed760" stroke="#121212" />
+            )}
+            {(dl === 'queued' || dl === 'downloading') && (
+              <ArrowDownCircle size={13} className={`inline -mt-0.5 mr-1.5 text-[#1ed760] ${dl === 'downloading' ? 'animate-pulse' : 'opacity-50'}`} />
+            )}
             <ArtistLinks artist={track.artist} onArtistClick={a.artistClick} />
           </div>
         </div>
@@ -168,6 +179,24 @@ const TrackRow = React.memo(function TrackRow({
         >
           <ListPlus size={14} />
         </button>
+
+        {!isDeviceTrack(track) && (
+          <button
+            onClick={(e) => {
+              e.stopPropagation();
+              if (dl === 'done') a.undownload(track.id);
+              else if (dl !== 'queued' && dl !== 'downloading') a.download(track);
+            }}
+            title={dl === 'done' ? 'Remove download' : dl === 'queued' || dl === 'downloading' ? 'Downloading…' : 'Download'}
+            className={`hidden md:inline-flex p-1 transition-opacity ${
+              dl === 'done'
+                ? 'text-[#1ed760] opacity-100'
+                : 'text-[#8e8e8e] hover:text-white opacity-0 group-hover:opacity-100'
+            }`}
+          >
+            <ArrowDownCircle size={14} />
+          </button>
+        )}
 
         {playlists.length > 0 && (
           <div className="hidden md:block relative">
@@ -275,10 +304,14 @@ export const TrackList: React.FC<TrackListProps> = ({
         setSheetTrack(t);
       },
       artistClick: onArtistClick ? (name) => latest.current.onArtistClick?.(name) : undefined,
+      download: (t) => void downloadTracks([t]),
+      undownload: (id) => void removeDownloads([id]),
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [!!onArtistClick]
   );
+
+  useDownloadsVersion();
 
   // Prepare the songs that are on screen so tapping any of them starts instantly.
   const rowsRef = useRef<HTMLDivElement>(null);
@@ -332,6 +365,7 @@ export const TrackList: React.FC<TrackListProps> = ({
               showCover={showCover}
               canRemove={!!onRemoveTrack}
               playlists={library.playlists}
+              dl={getDownloadStatus(track.id)}
               a={actions}
             />
           );
@@ -396,6 +430,26 @@ export const TrackList: React.FC<TrackListProps> = ({
                   <ListPlus size={22} />
                   <span className="text-[15px]">Add to queue</span>
                 </button>
+                {!isDeviceTrack(sheetTrack) && (
+                  <button
+                    onClick={() => {
+                      const t = sheetTrack;
+                      setSheetTrack(null);
+                      if (getDownloadStatus(t.id) === 'done') void removeDownloads([t.id]);
+                      else void downloadTracks([t]);
+                    }}
+                    className="flex items-center gap-4 px-5 py-3.5 text-left text-white active:bg-white/10"
+                  >
+                    <ArrowDownCircle size={22} className={getDownloadStatus(sheetTrack.id) === 'done' ? 'text-[#1ed760]' : ''} />
+                    <span className="text-[15px]">
+                      {getDownloadStatus(sheetTrack.id) === 'done'
+                        ? 'Remove download'
+                        : getDownloadStatus(sheetTrack.id) === 'queued' || getDownloadStatus(sheetTrack.id) === 'downloading'
+                          ? 'Downloading…'
+                          : 'Download'}
+                    </span>
+                  </button>
+                )}
                 {library.playlists.length > 0 && !isDeviceTrack(sheetTrack) && (
                   <button
                     onClick={() => setSheetPlaylists(true)}
