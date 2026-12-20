@@ -48,6 +48,16 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
     }
 }
 
+fn open_in_browser(url: &str) {
+    #[cfg(target_os = "linux")]
+    let cmd = ("xdg-open", vec![url]);
+    #[cfg(target_os = "macos")]
+    let cmd = ("open", vec![url]);
+    #[cfg(target_os = "windows")]
+    let cmd = ("explorer", vec![url]);
+    let _ = std::process::Command::new(cmd.0).args(cmd.1).spawn();
+}
+
 fn main() {
     // WebKitGTK's DMA-BUF renderer leaves old pixels on screen on this setup (Hyprland, Intel
     // + DisplayLink): the closed lyrics header over the sidebar, the last song in the player bar.
@@ -97,6 +107,13 @@ fn main() {
             }
         })
         .with_url("grom://localhost/index.html")
+        // Links the app opens in a new window (e.g. "Open in Spotify") go to the system browser.
+        .with_new_window_req_handler(|url| {
+            if url.starts_with("https://") || url.starts_with("http://") {
+                open_in_browser(&url);
+            }
+            false
+        })
         .with_devtools(cfg!(debug_assertions));
 
     // On Linux, attach to tao's GTK container: works on both Wayland and X11

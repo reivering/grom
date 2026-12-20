@@ -39,8 +39,8 @@ interface PlayerContextValue {
   toggleAutoplay: () => void;
   enqueue: (track: Track) => void;
   playNext: (track: Track) => void;
-  /** Play this song now, followed by songs that sound like it. */
-  startRadio: (track: Track) => void;
+  /** Radio from one song, or from a playlist/album: plays now, followed by songs that sound like it. */
+  startRadio: (seed: Track | Track[]) => void;
   removeFromQueue: (index: number) => void;
   moveInQueue: (from: number, to: number) => void;
   jumpToQueueIndex: (index: number) => void;
@@ -359,7 +359,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     [recordPlay]
   );
 
-  const fetchSimilarForQueue = useCallback(async (seed: Track, existingQueue: Track[], limit = 8): Promise<Track[]> => {
+  const fetchSimilarForQueue = useCallback(async (seed: Track, existingQueue: Track[]): Promise<Track[]> => {
     if (autoplayFetchingRef.current) return [];
     autoplayFetchingRef.current = true;
     setIsFetchingAutoplay(true);
@@ -369,7 +369,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         title: seed.title,
         exclude_ids: existingQueue.map((t) => t.id),
         exclude_titles: existingQueue.map((t) => t.title),
-        limit,
+        limit: 8,
       });
       if (similar.length > 0) {
         setQueue((prev) => {
@@ -689,15 +689,39 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const startRadio = useCallback(
-    (track: Track) => {
+    (seed: Track | Track[]) => {
+      const source = Array.isArray(seed) ? seed : [seed];
+      // A list seeds from up to 5 of its songs, so the radio covers the whole playlist's sound.
+      const seeds = Array.isArray(seed) ? shuffled(seed).slice(0, 5) : [seed];
+      if (seeds.length === 0) return;
       unshuffledRef.current = null;
       setShuffle(false);
-      setQueue([track]);
+      setQueue([seeds[0]]);
       setCurrentIndex(0);
-      loadAndPlay(track);
-      void fetchSimilarForQueue(track, [track], 20);
+      loadAndPlay(seeds[0]);
+      const exclude = source.slice(0, 300);
+      void Promise.all(
+        seeds.map((s) =>
+          api
+            .getAutoplay({
+              artist: s.artist,
+              title: s.title,
+              exclude_ids: exclude.map((t) => t.id),
+              exclude_titles: exclude.map((t) => t.title),
+              limit: seeds.length > 1 ? 8 : 20,
+            })
+            .catch(() => [] as Track[])
+        )
+      ).then((lists) => {
+        // The other seed songs come along, mixed in with what sounds like them.
+        const mix = seeds.length > 1 ? shuffled([...seeds.slice(1), ...lists.flat()]) : lists[0];
+        setQueue((prev) => {
+          const seen = new Set(prev.map((t) => t.id));
+          return [...prev, ...mix.filter((t) => !seen.has(t.id) && seen.add(t.id))];
+        });
+      });
     },
-    [loadAndPlay, fetchSimilarForQueue]
+    [loadAndPlay]
   );
 
   const togglePlay = useCallback(() => {

@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ArrowDownCircle,
   ChevronDown,
@@ -12,10 +12,21 @@ import {
   Pin,
   Plus,
   Search,
-  X, HardDrive } from 'lucide-react';
+  X, HardDrive,
+  CircleMinus,
+  ExternalLink,
+  Link,
+  Play,
+  PinOff,
+  Radio,
+  Shuffle,
+} from 'lucide-react';
+import { api } from '../api';
 import { useLibrary } from '../context/LibraryContext';
+import { usePlayer } from '../context/PlayerContext';
 import { useDownloadedTracks } from '../lib/downloads';
-import type { AppView } from '../types';
+import type { AppView, PlaylistSummary, SavedAlbum, SavedArtist, Track } from '../types';
+import { ContextMenu, type MenuItem, type MenuState } from './ContextMenu';
 import { CoverArt } from './CoverArt';
 
 interface SidebarProps {
@@ -29,6 +40,19 @@ interface SidebarProps {
 type LibraryFilter = 'playlists' | 'albums' | 'artists';
 type SortMode = 'recent' | 'alpha';
 
+/** Copies text; falls back to execCommand where the Clipboard API isn't allowed (desktop app's grom:// page). */
+function copyText(text: string) {
+  navigator.clipboard?.writeText(text).catch(() => fallbackCopy(text)) ?? fallbackCopy(text);
+}
+function fallbackCopy(text: string) {
+  const el = document.createElement('textarea');
+  el.value = text;
+  document.body.appendChild(el);
+  el.select();
+  document.execCommand('copy');
+  el.remove();
+}
+
 export const Sidebar: React.FC<SidebarProps> = ({
   view,
   collapsed,
@@ -36,8 +60,65 @@ export const Sidebar: React.FC<SidebarProps> = ({
   onNavigate,
   onOpenImportModal,
 }) => {
-  const { library } = useLibrary();
+  const { library, deletePlaylist, togglePinPlaylist, toggleSaveAlbum, toggleSaveArtist } = useLibrary();
+  const { playList, startRadio } = usePlayer();
   const { tracks: downloaded } = useDownloadedTracks();
+  const [menu, setMenu] = useState<MenuState | null>(null);
+  const closeMenu = useCallback(() => setMenu(null), []);
+
+  type MenuTarget =
+    | { kind: 'liked' }
+    | { kind: 'playlist'; item: PlaylistSummary }
+    | { kind: 'album'; item: SavedAlbum }
+    | { kind: 'artist'; item: SavedArtist };
+
+  const tracksOf = async (t: MenuTarget): Promise<Track[]> => {
+    if (t.kind === 'liked') return library.liked_tracks;
+    if (t.kind === 'playlist') return (await api.getPlaylist(t.item.id)).tracks;
+    if (t.kind === 'album') return (await api.getDeezerAlbum(t.item.id)).tracks;
+    return (await api.getDeezerArtist(t.item.id)).tracks;
+  };
+  const withTracks = (t: MenuTarget, use: (tracks: Track[]) => void) => () =>
+    void tracksOf(t)
+      .then((tracks) => tracks.length > 0 && use(tracks))
+      .catch(() => {});
+
+  const openMenu = (e: React.MouseEvent, t: MenuTarget) => {
+    e.preventDefault();
+    const radioLabel =
+      t.kind === 'artist' ? 'Go to artist radio' : t.kind === 'album' ? 'Go to album radio' : 'Go to playlist radio';
+    const items: MenuItem[] = [
+      { label: 'Play', icon: Play, onSelect: withTracks(t, (tr) => playList(tr, 0)) },
+      { label: 'Shuffle play', icon: Shuffle, onSelect: withTracks(t, (tr) => playList(tr, 0, true)) },
+    ];
+    const name = t.kind === 'liked' ? '' : 'title' in t.item ? t.item.title : t.item.name;
+    if (t.kind === 'playlist') {
+      items.push({
+        label: 'Remove from Your Library',
+        icon: CircleMinus,
+        onSelect: () => window.confirm(`Remove "${name}" from your library?`) && void deletePlaylist(t.item.id),
+      });
+    } else if (t.kind === 'album') {
+      items.push({ label: 'Remove from Your Library', icon: CircleMinus, onSelect: () => void toggleSaveAlbum(t.item) });
+    } else if (t.kind === 'artist') {
+      items.push({ label: 'Unfollow', icon: CircleMinus, onSelect: () => void toggleSaveArtist(t.item) });
+    }
+    items.push('divider', { label: radioLabel, icon: Radio, onSelect: withTracks(t, (tr) => startRadio(tr)) });
+    const link = t.kind === 'playlist' || t.kind === 'album' ? t.item.external_url : null;
+    if (link) {
+      items.push({ label: 'Copy link', icon: Link, onSelect: () => copyText(link) });
+      const service = link.includes('spotify.com') ? 'Spotify' : link.includes('deezer.com') ? 'Deezer' : link.includes('youtube.com') ? 'YouTube' : 'browser';
+      items.push({ label: `Open in ${service}`, icon: ExternalLink, onSelect: () => window.open(link, '_blank', 'noopener') });
+    }
+    if (t.kind === 'playlist') {
+      items.push({
+        label: t.item.pinned ? 'Unpin' : 'Pin to top',
+        icon: t.item.pinned ? PinOff : Pin,
+        onSelect: () => void togglePinPlaylist(t.item.id),
+      });
+    }
+    setMenu({ x: e.clientX, y: e.clientY, items });
+  };
   const [filter, setFilter] = useState<LibraryFilter>('playlists');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [gridMode, setGridMode] = useState(false);
@@ -76,6 +157,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
   if (collapsed) {
     return (
       <aside className="hidden md:flex w-[72px] shrink-0 h-full bg-black flex-col items-center py-3 select-none border-r border-white/[0.08]">
+        {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
         <div className="flex flex-col items-center gap-3 w-full px-2">
           <button
             onClick={() => onNavigate({ kind: 'home' })}
@@ -110,6 +192,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
         <div className="flex-1 w-full overflow-y-auto flex flex-col items-center gap-2.5 py-1">
           <button
             onClick={() => onNavigate({ kind: 'liked' })}
+                onContextMenu={(e) => openMenu(e, { kind: 'liked' })}
             title={`Liked Songs (${library.liked_tracks.length})`}
             className={`w-10 h-10 rounded flex items-center justify-center bg-[#141414] border transition-colors ${
               view.kind === 'liked' ? 'border-white/50 text-white' : 'border-white/[0.08] text-white/80 hover:border-white/25'
@@ -121,6 +204,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             <button
               key={pl.id}
               onClick={() => onNavigate({ kind: 'playlist', id: pl.id })}
+                  onContextMenu={(e) => openMenu(e, { kind: 'playlist', item: pl })}
               title={pl.title}
               className={`rounded overflow-hidden ring-1 transition-all ${
                 view.kind === 'playlist' && view.id === pl.id
@@ -138,6 +222,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
 
   return (
     <aside className="hidden md:flex w-[248px] shrink-0 h-full bg-black flex-col select-none pr-2 pl-4 pt-3">
+      {menu && <ContextMenu menu={menu} onClose={closeMenu} />}
       {/* Top primary navigation */}
       <nav className="flex flex-col gap-1 pb-3">
         <button
@@ -268,6 +353,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
             {(!q || 'liked songs'.includes(q)) && (
               <button
                 onClick={() => onNavigate({ kind: 'liked' })}
+                onContextMenu={(e) => openMenu(e, { kind: 'liked' })}
                 className={
                   gridMode
                     ? `group flex flex-col gap-1.5 p-1.5 rounded text-left transition-colors ${
@@ -361,6 +447,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={pl.id}
                   onClick={() => onNavigate({ kind: 'playlist', id: pl.id })}
+                  onContextMenu={(e) => openMenu(e, { kind: 'playlist', item: pl })}
                   className={
                     gridMode
                       ? `group flex flex-col gap-1.5 p-1.5 rounded text-left transition-colors ${
@@ -408,6 +495,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={alb.id}
                   onClick={() => onNavigate({ kind: 'album', id: alb.id, source: alb.source })}
+                  onContextMenu={(e) => openMenu(e, { kind: 'album', item: alb })}
                   className={
                     gridMode
                       ? `group flex flex-col gap-1.5 p-1.5 rounded text-left transition-colors ${
@@ -445,6 +533,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <button
                   key={art.id}
                   onClick={() => onNavigate({ kind: 'artist', id: art.id, source: art.source })}
+                  onContextMenu={(e) => openMenu(e, { kind: 'artist', item: art })}
                   className={
                     gridMode
                       ? `group flex flex-col gap-1.5 p-1.5 rounded text-left transition-colors ${

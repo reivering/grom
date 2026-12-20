@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowDownCircle, ArrowLeft, Heart, Loader2, Pin, Play, Shuffle, Trash2 } from 'lucide-react';
+import { ArrowDownCircle, ArrowLeft, Heart, Loader2, Pin, Play, Radio, Shuffle, Trash2 } from 'lucide-react';
 import { api, openArtistByName } from '../api';
 import { CoverArt } from '../components/CoverArt';
 import { TrackList } from '../components/TrackList';
@@ -42,7 +42,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     toggleSaveAlbum,
     toggleSaveArtist,
   } = useLibrary();
-  const { playList } = usePlayer();
+  const { playList, startRadio } = usePlayer();
   const { tracks: downloadedTracks } = useDownloadedTracks();
 
   const [loading, setLoading] = useState(false);
@@ -324,6 +324,14 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
             )}
             <div className="flex-1" />
             <button
+              onClick={() => startRadio(tracks)}
+              disabled={tracks.length === 0}
+              className="w-11 h-11 flex items-center justify-center text-[#a7a7a7] disabled:opacity-30"
+              aria-label="Start radio"
+            >
+              <Radio size={24} />
+            </button>
+            <button
               onClick={() => playList(tracks, 0, true)}
               disabled={tracks.length === 0}
               className="w-11 h-11 flex items-center justify-center text-[#a7a7a7] disabled:opacity-30"
@@ -395,6 +403,15 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
             >
               <Shuffle size={14} />
               <span>Shuffle</span>
+            </button>
+
+            <button
+              onClick={() => startRadio(tracks)}
+              disabled={tracks.length === 0}
+              className="inline-flex items-center gap-2 border border-white/20 text-white text-[13px] font-medium px-4 py-2 rounded-full hover:border-white/50 disabled:opacity-30 transition-colors"
+            >
+              <Radio size={14} />
+              <span>Radio</span>
             </button>
 
             {view.kind !== 'artist' && <DownloadButton tracks={tracks} size={30} className="ml-1" />}
