@@ -1,5 +1,5 @@
 import React, { useState } from 'react';
-import { HardDrive, LogOut, Server, User } from 'lucide-react';
+import { HardDrive, LogOut, Server, User, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
 
@@ -22,9 +22,10 @@ interface ProfileSheetProps {
   open: boolean;
   onClose: () => void;
   onOpenLocalFiles: () => void;
+  onOpenUsers: () => void;
 }
 
-export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpenLocalFiles }) => {
+export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpenLocalFiles, onOpenUsers }) => {
   const { user, serverUrl, disconnectServer, logout } = useAuth();
   const { library, updateDisplayName } = useLibrary();
   const [name, setName] = useState(library.settings.display_name);
@@ -86,6 +87,18 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpe
             <HardDrive size={22} />
             <span className="text-[15px]">Local files on this device</span>
           </button>
+          {user?.is_admin && (
+            <button
+              onClick={() => {
+                onClose();
+                onOpenUsers();
+              }}
+              className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
+            >
+              <Users size={22} />
+              <span className="text-[15px]">Manage users</span>
+            </button>
+          )}
           <button
             onClick={() => {
               onClose();

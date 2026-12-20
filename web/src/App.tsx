@@ -4,6 +4,7 @@ import { openArtistByName } from './api';
 import { BottomNav } from './components/BottomNav';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { ImportModal } from './components/ImportModal';
+import { UsersModal } from './components/UsersModal';
 import { InstallBanner } from './components/InstallBanner';
 import { UpdateBanner } from './components/UpdateBanner';
 import { MiniPlayer } from './components/MiniPlayer';
@@ -34,6 +35,7 @@ const AppShell: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
+  const [usersOpen, setUsersOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [mobileLyricsOpen, setMobileLyricsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -167,6 +169,7 @@ const AppShell: React.FC = () => {
                 lyricsActive={false}
                 onToggleLyrics={handleToggleLyrics}
                 onOpenFullscreen={() => setFullscreenOpen(true)}
+                onOpenUsers={() => setUsersOpen(true)}
               />
 
               <main
@@ -270,7 +273,9 @@ const AppShell: React.FC = () => {
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         onOpenLocalFiles={() => navigate({ kind: 'local' })}
+        onOpenUsers={() => setUsersOpen(true)}
       />
+      <UsersModal open={usersOpen} onClose={() => setUsersOpen(false)} />
     </div>
   );
 };

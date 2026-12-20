@@ -25,7 +25,7 @@ Requirements:
 6. Install and enable a systemd service (or user service) so Grom starts automatically on boot and restarts on failure.
 7. Verify `GET http://127.0.0.1:3002/api/health` returns `{"service":"grom","status":"ok"}`.
 8. Check firewall / LAN / Tailscale IP and report the exact server URL(s) the user should enter into the Grom Desktop app, Android APK, or browser.
-9. Remind the user that the first account registered on the server automatically owns any pre-existing library data, and do NOT expose port 3002 publicly over plain HTTP — recommend HTTPS via a reverse proxy (Caddy/Nginx/Cloudflare Tunnel) or Tailscale.
+9. Remind the user that the first account created on the server becomes its admin (the only one who can add other accounts; nobody can sign up on their own) and automatically owns any pre-existing library data, and do NOT expose port 3002 publicly over plain HTTP — recommend HTTPS via a reverse proxy (Caddy/Nginx/Cloudflare Tunnel) or Tailscale.
 ```
 
 ---
@@ -165,7 +165,7 @@ Download the latest binaries from [GitHub Releases](https://github.com/reivering
 
 On first launch (Jellyfin-style):
 1. **01 Server:** Enter your server address (e.g., `http://192.168.0.15:3002`, `http://100.x.x.x:3002`, or `https://music.example.com`) and click **Connect**. Grom checks `/api/health` and saves recent servers for quick switching.
-2. **02 Account:** Create your account (Name, Email, Password) or sign in. Each user gets their own private Liked Songs, playlists, play history, and taste/discovery profile.
+2. **02 Account:** On a new server, create the admin account (Name, Email, Password). After that there is no sign-up: the admin adds each person from the profile menu (**Manage users**), where they can also reset passwords and delete accounts. Everyone else signs in with the account the admin gave them. Each user gets their own private Liked Songs, playlists, play history, and taste/discovery profile.
 3. **03 Import:** Paste Spotify or YouTube Music playlist links, or upload Exportify `.csv` files (`Liked_Songs.csv`, playlists).
 
 > You can switch servers anytime from the login screen (**Change**) or from the top-right profile menu (**Switch**).

@@ -36,7 +36,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
       : 'auth';
 
   const [step, setStep] = useState<'server' | 'auth' | 'import'>(initialStep);
-  const [mode, setMode] = useState<'register' | 'login'>(hasUsers ? 'login' : 'register');
+  // Like Jellyfin: only a brand-new server lets you create an account (its admin). Everyone else signs in.
+  const mode: 'register' | 'login' = hasUsers ? 'login' : 'register';
 
   // Step 0: Server address (Jellyfin-style)
   const [serverInput, setServerInput] = useState(
@@ -306,45 +307,13 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
             </div>
 
             <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
-              {mode === 'register' ? 'Create your account' : 'Welcome back'}
+              {mode === 'register' ? 'Set up your server' : 'Welcome back'}
             </h1>
             <p className="text-[13px] text-[#8e8e8e] mb-7">
               {mode === 'register'
-                ? 'Set up your personal library, liked songs, and taste recommendations.'
-                : 'Sign in to access your library and playlists.'}
+                ? "Create the admin account. You'll add everyone else from your profile menu."
+                : "Sign in with the account your server's admin gave you."}
             </p>
-
-            {/* Mode switcher */}
-            <div className="flex items-center gap-2 mb-6 border-b border-white/[0.1] pb-3">
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('register');
-                  setAuthError(null);
-                }}
-                className={`px-3.5 py-1.5 rounded-full text-[12px] transition-colors ${
-                  mode === 'register'
-                    ? 'bg-white text-black font-semibold'
-                    : 'text-[#8e8e8e] hover:text-white'
-                }`}
-              >
-                Create account
-              </button>
-              <button
-                type="button"
-                onClick={() => {
-                  setMode('login');
-                  setAuthError(null);
-                }}
-                className={`px-3.5 py-1.5 rounded-full text-[12px] transition-colors ${
-                  mode === 'login'
-                    ? 'bg-white text-black font-semibold'
-                    : 'text-[#8e8e8e] hover:text-white'
-                }`}
-              >
-                Sign in
-              </button>
-            </div>
 
             <form onSubmit={handleAuthSubmit} className="flex flex-col gap-4">
               {mode === 'register' && (

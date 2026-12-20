@@ -575,8 +575,13 @@ pub struct HlsSegQuery {
 /// Serves a rewritten audio-only HLS media playlist (`m3u8`) for instant, zero-403 playback & seeking.
 pub async fn hls_playlist(
     State(state): State<AppState>,
+    headers: HeaderMap,
     Query(params): Query<StreamParams>,
 ) -> Result<Response, AppError> {
+    // Segment requests can't send headers, so each segment URL carries the caller's sign-in.
+    let auth = crate::routes::auth::extract_bearer_token(&headers)
+        .map(|t| format!("&token={}", urlencoding::encode(&t)))
+        .unwrap_or_default();
     let (mut resolved, was_cached) = resolve_direct(&state, &params, false).await?;
 
     let mut hls_url = resolved.hls_manifest_url.clone();
@@ -642,11 +647,12 @@ pub async fn hls_playlist(
         if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
             rewritten.push_str("/api/hls/seg?u=");
             rewritten.push_str(&urlencoding::encode(trimmed));
+            rewritten.push_str(&auth);
             rewritten.push('\n');
         } else if trimmed.starts_with("#EXT-X-MAP:") {
             let replaced = uri_re.replace_all(trimmed, |caps: &regex::Captures| {
                 let raw = &caps[1];
-                format!(r#"URI="/api/hls/seg?u={}""#, urlencoding::encode(raw))
+                format!(r#"URI="/api/hls/seg?u={}{auth}""#, urlencoding::encode(raw))
             });
             rewritten.push_str(&replaced);
             rewritten.push('\n');

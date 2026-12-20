@@ -9,6 +9,7 @@ import {
   Search,
   Server,
   User,
+  Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
@@ -27,6 +28,7 @@ interface TopBarProps {
   lyricsActive: boolean;
   onToggleLyrics: () => void;
   onOpenFullscreen: () => void;
+  onOpenUsers: () => void;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -42,6 +44,7 @@ export const TopBar: React.FC<TopBarProps> = ({
   lyricsActive,
   onToggleLyrics,
   onOpenFullscreen,
+  onOpenUsers,
 }) => {
   const { user, serverUrl, disconnectServer, logout } = useAuth();
   const { library, updateDisplayName } = useLibrary();
@@ -181,6 +184,19 @@ export const TopBar: React.FC<TopBarProps> = ({
               </form>
               {user && (
                 <div className="mt-3 pt-2.5 border-t border-white/[0.1] flex flex-col gap-2">
+                  {user.is_admin && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProfile(false);
+                        onOpenUsers();
+                      }}
+                      className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                    >
+                      <Users size={13} />
+                      <span>Manage users</span>
+                    </button>
+                  )}
                   <button
                     type="button"
                     onClick={() => {

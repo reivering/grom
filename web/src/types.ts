@@ -61,6 +61,7 @@ export interface AuthUser {
   email: string;
   onboarding_completed: boolean;
   created_at: number;
+  is_admin: boolean;
 }
 
 export interface PlaylistSummary {

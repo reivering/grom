@@ -82,12 +82,18 @@ async fn main() {
         discovery_cache: Arc::new(RwLock::new(HashMap::new())),
     };
 
-    let api = Router::new()
+    // Only these work without signing in, like Jellyfin: everything else needs an account.
+    let public = Router::new()
         .route("/health", get(routes::health::health))
         .route("/auth/me", get(routes::auth::me))
         .route("/auth/register", post(routes::auth::register))
-        .route("/auth/login", post(routes::auth::login))
+        .route("/auth/login", post(routes::auth::login));
+
+    let api = Router::new()
         .route("/auth/logout", post(routes::auth::logout))
+        .route("/users", get(routes::auth::list_users).post(routes::auth::create_user))
+        .route("/users/{id}", delete(routes::auth::delete_user))
+        .route("/users/{id}/password", put(routes::auth::reset_password))
         .route(
             "/auth/onboarding/complete",
             post(routes::auth::complete_onboarding),
@@ -148,6 +154,11 @@ async fn main() {
             delete(routes::library::remove_artist),
         )
         .route("/library/history", post(routes::library::record_history))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            routes::auth::require_auth,
+        ))
+        .merge(public)
         .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
 
     let cors = CorsLayer::new()

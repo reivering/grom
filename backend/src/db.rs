@@ -27,6 +27,7 @@ pub struct AuthUser {
     pub email: String,
     pub onboarding_completed: bool,
     pub created_at: i64,
+    pub is_admin: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
@@ -267,9 +268,18 @@ impl Database {
             "ALTER TABLE saved_albums ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'",
             "ALTER TABLE saved_artists ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'",
             "ALTER TABLE play_history ADD COLUMN user_id TEXT NOT NULL DEFAULT 'default'",
+            "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0",
         ] {
             let _ = conn.execute(alter, []);
         }
+        // Servers from before admin accounts: the oldest account becomes the admin.
+        conn.execute(
+            "UPDATE users SET is_admin = 1
+             WHERE id = (SELECT id FROM users ORDER BY created_at LIMIT 1)
+               AND NOT EXISTS (SELECT 1 FROM users WHERE is_admin = 1)",
+            [],
+        )
+        .map_err(db_err)?;
 
         // Migrate any existing rows from legacy liked_tracks into user_liked_tracks once
         let _ = conn.execute(
@@ -294,11 +304,14 @@ impl Database {
         Ok(count > 0)
     }
 
+    /// `first_only`: refuse unless the server has no accounts yet (first-run setup).
+    /// The first account is always the admin.
     pub fn create_user(
         &self,
         name: &str,
         email: &str,
         password_hash: &str,
+        first_only: bool,
     ) -> Result<AuthUser, AppError> {
         let mut conn = self
             .conn
@@ -307,6 +320,10 @@ impl Database {
         let existing_count: i64 = conn
             .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
             .map_err(db_err)?;
+        if first_only && existing_count > 0 {
+            return Err(AppError::Forbidden("This server is already set up. Ask its admin for an account.".into()));
+        }
+        let is_admin = existing_count == 0;
 
         let id = Uuid::new_v4().to_string();
         let created_at = now_ts();
@@ -315,9 +332,9 @@ impl Database {
 
         let tx = conn.transaction().map_err(db_err)?;
         tx.execute(
-            "INSERT INTO users (id, name, email, password_hash, onboarding_completed, created_at)
-             VALUES (?1, ?2, ?3, ?4, 0, ?5)",
-            params![id, clean_name, norm_email, password_hash, created_at],
+            "INSERT INTO users (id, name, email, password_hash, onboarding_completed, created_at, is_admin)
+             VALUES (?1, ?2, ?3, ?4, 0, ?5, ?6)",
+            params![id, clean_name, norm_email, password_hash, created_at, is_admin],
         )
         .map_err(|e| {
             let s = e.to_string();
@@ -359,6 +376,7 @@ impl Database {
             email: norm_email,
             onboarding_completed: false,
             created_at,
+            is_admin,
         })
     }
 
@@ -372,7 +390,7 @@ impl Database {
             .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
         let norm_email = email.trim().to_lowercase();
         conn.query_row(
-            "SELECT id, name, email, onboarding_completed, created_at, password_hash
+            "SELECT id, name, email, onboarding_completed, created_at, is_admin, password_hash
              FROM users WHERE email = ?1",
             params![norm_email],
             |row| {
@@ -383,8 +401,9 @@ impl Database {
                         email: row.get(2)?,
                         onboarding_completed: row.get::<_, i64>(3)? != 0,
                         created_at: row.get(4)?,
+                        is_admin: row.get::<_, i64>(5)? != 0,
                     },
-                    row.get::<_, String>(5)?,
+                    row.get::<_, String>(6)?,
                 ))
             },
         )
@@ -415,7 +434,7 @@ impl Database {
             .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
         let now = now_ts();
         conn.query_row(
-            "SELECT u.id, u.name, u.email, u.onboarding_completed, u.created_at
+            "SELECT u.id, u.name, u.email, u.onboarding_completed, u.created_at, u.is_admin
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token = ?1 AND s.expires_at > ?2",
@@ -427,11 +446,83 @@ impl Database {
                     email: row.get(2)?,
                     onboarding_completed: row.get::<_, i64>(3)? != 0,
                     created_at: row.get(4)?,
+                    is_admin: row.get::<_, i64>(5)? != 0,
                 })
             },
         )
         .optional()
         .map_err(db_err)
+    }
+
+    pub fn list_users(&self) -> Result<Vec<AuthUser>, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let mut stmt = conn
+            .prepare(
+                "SELECT id, name, email, onboarding_completed, created_at, is_admin
+                 FROM users ORDER BY created_at",
+            )
+            .map_err(db_err)?;
+        stmt.query_map([], |row| {
+            Ok(AuthUser {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                email: row.get(2)?,
+                onboarding_completed: row.get::<_, i64>(3)? != 0,
+                created_at: row.get(4)?,
+                is_admin: row.get::<_, i64>(5)? != 0,
+            })
+        })
+        .map_err(db_err)?
+        .collect::<Result<_, _>>()
+        .map_err(db_err)
+    }
+
+    /// Deletes an account with its library, history and sessions. Returns false if it didn't exist.
+    pub fn delete_user(&self, user_id: &str) -> Result<bool, AppError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
+        for table in [
+            "user_liked_tracks",
+            "playlists",
+            "saved_albums",
+            "saved_artists",
+            "play_history",
+            "song_notes",
+            "sessions",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE user_id = ?1"), params![user_id])
+                .map_err(db_err)?;
+        }
+        let deleted = tx
+            .execute("DELETE FROM users WHERE id = ?1", params![user_id])
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(deleted > 0)
+    }
+
+    /// Sets a new password and signs the account out everywhere. Returns false if it didn't exist.
+    pub fn set_password(&self, user_id: &str, password_hash: &str) -> Result<bool, AppError> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let updated = tx
+            .execute(
+                "UPDATE users SET password_hash = ?1 WHERE id = ?2",
+                params![password_hash, user_id],
+            )
+            .map_err(db_err)?;
+        tx.execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])
+            .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+        Ok(updated > 0)
     }
 
     pub fn delete_session(&self, token: &str) -> Result<(), AppError> {

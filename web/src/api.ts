@@ -76,9 +76,12 @@ export function setServerUrl(raw: string | null): string {
 
 export function apiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
-  const base = getServerUrl();
-  if (!base) return path;
-  return `${base}${path.startsWith('/') ? path : `/${path}`}`;
+  const url = `${getServerUrl()}${path.startsWith('/') ? path : `/${path}`}`;
+  // The server needs a sign-in for everything, and <audio>/<img> can't send headers,
+  // so the token rides along in the URL (like Jellyfin's api_key).
+  const token = getAuthToken();
+  if (!token || !url.includes('/api/')) return url;
+  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
 }
 
 export async function probeServer(rawUrl: string): Promise<string> {
@@ -224,6 +227,18 @@ export const api = {
     request<{ token: string; user: AuthUser }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
+    }),
+
+  // Account management, admin only.
+  listUsers: () => request<AuthUser[]>('/api/users'),
+  createUser: (payload: { name: string; email: string; password: string }) =>
+    request<AuthUser>('/api/users', { method: 'POST', body: JSON.stringify(payload) }),
+  deleteUser: (id: string) =>
+    request<void>(`/api/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
+  resetPassword: (id: string, password: string) =>
+    request<void>(`/api/users/${encodeURIComponent(id)}/password`, {
+      method: 'PUT',
+      body: JSON.stringify({ password }),
     }),
 
   login: (payload: { email: string; password: string }) =>
