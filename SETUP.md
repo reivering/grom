@@ -130,6 +130,14 @@ curl -sS http://127.0.0.1:3002/api/health
 
 ---
 
+## Keep your server private
+
+Grom is for you and people you know. Every account is added by the admin (nobody can sign up), and nothing on the server works without signing in, but you should still:
+
+- **Prefer Tailscale** (Option A below) over opening the server to the internet.
+- **Never run a public Grom server** for strangers, and never charge for access to one.
+- Only give accounts to people you'd lend your music to.
+
 ## Remote Access & HTTPS
 
 ### Option A: Tailscale (recommended for private use)

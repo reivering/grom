@@ -42,3 +42,15 @@ Builds and signs `/data/grom/android/grom.apk` using the local Android SDK (`bui
 cd /data/grom/web && bun run build
 /data/grom/android/build-apk.sh
 ```
+
+## Using Grom responsibly
+
+Grom is a personal, self-hosted player. Run it for yourself and people you know, not as a public service:
+
+- **Keep your server private.** Reach it over your home network or Tailscale. Nobody can sign up on their own; the admin adds each account.
+- **Don't run a public Grom server, and don't charge for access to one.**
+- Music you play is fetched from third-party services, so their terms and your local copyright law apply to how you use it.
+
+## Is it legal?
+
+Grom is independent open-source software. The project hosts no music and runs no service: each Grom server is run by its owner, for its owner's own accounts. Grom is not affiliated with, endorsed by or connected to Spotify, YouTube, Google, Deezer or any other company whose services it talks to; their names appear only to describe compatibility. Whether and how you use Grom is up to you, in line with the laws and terms that apply where you live.
