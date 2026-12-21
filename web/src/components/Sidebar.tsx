@@ -119,6 +119,20 @@ export const Sidebar: React.FC<SidebarProps> = ({
     }
     setMenu({ x: e.clientX, y: e.clientY, items });
   };
+  // A <span>, not a <button>: it sits inside the row's button.
+  const playOverlay = (get: () => Promise<Track[]>, round = false) => (
+    <span
+      role="button"
+      aria-label="Play"
+      onClick={(e) => {
+        e.stopPropagation();
+        void get().then((tr) => tr.length > 0 && playList(tr, 0)).catch(() => {});
+      }}
+      className={`absolute inset-0 flex items-center justify-center bg-black/50 opacity-0 group-hover:opacity-100 transition-opacity ${round ? 'rounded-full' : 'rounded'}`}
+    >
+      <Play size={16} fill="currentColor" className="text-white" />
+    </span>
+  );
   const [filter, setFilter] = useState<LibraryFilter>('playlists');
   const [sortMode, setSortMode] = useState<SortMode>('recent');
   const [gridMode, setGridMode] = useState(false);
@@ -194,11 +208,12 @@ export const Sidebar: React.FC<SidebarProps> = ({
             onClick={() => onNavigate({ kind: 'liked' })}
                 onContextMenu={(e) => openMenu(e, { kind: 'liked' })}
             title={`Liked Songs (${library.liked_tracks.length})`}
-            className={`w-10 h-10 rounded flex items-center justify-center bg-[#141414] border transition-colors ${
+            className={`group relative w-10 h-10 rounded flex items-center justify-center bg-[#141414] border transition-colors ${
               view.kind === 'liked' ? 'border-white/50 text-white' : 'border-white/[0.08] text-white/80 hover:border-white/25'
             }`}
           >
             <Heart size={16} fill="currentColor" />
+            {playOverlay(() => tracksOf({ kind: 'liked' }))}
           </button>
           {library.playlists.map((pl) => (
             <button
@@ -206,13 +221,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
               onClick={() => onNavigate({ kind: 'playlist', id: pl.id })}
                   onContextMenu={(e) => openMenu(e, { kind: 'playlist', item: pl })}
               title={pl.title}
-              className={`rounded overflow-hidden ring-1 transition-all ${
+              className={`group relative rounded overflow-hidden ring-1 transition-all ${
                 view.kind === 'playlist' && view.id === pl.id
                   ? 'ring-white'
                   : 'ring-transparent hover:ring-white/30'
               }`}
             >
               <CoverArt src={pl.cover_url} alt={pl.title} className="w-10 h-10 rounded" />
+              {playOverlay(() => tracksOf({ kind: 'playlist', item: pl }))}
             </button>
           ))}
         </div>
@@ -367,9 +383,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div
                   className={`${
                     gridMode ? 'w-full aspect-square' : 'w-10 h-10'
-                  } rounded bg-[#151515] border border-white/[0.08] flex items-center justify-center shrink-0`}
+                  } relative rounded bg-[#151515] border border-white/[0.08] flex items-center justify-center shrink-0`}
                 >
                   <Heart size={gridMode ? 24 : 16} className="text-white" fill="currentColor" />
+                  {playOverlay(() => tracksOf({ kind: 'liked' }))}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-[13px] font-medium text-white truncate">Liked Songs</div>
@@ -399,9 +416,10 @@ export const Sidebar: React.FC<SidebarProps> = ({
                 <div
                   className={`${
                     gridMode ? 'w-full aspect-square' : 'w-10 h-10'
-                  } rounded bg-gradient-to-br from-[#1ed760] to-[#0b3d22] flex items-center justify-center shrink-0`}
+                  } relative rounded bg-gradient-to-br from-[#1ed760] to-[#0b3d22] flex items-center justify-center shrink-0`}
                 >
                   <ArrowDownCircle size={gridMode ? 24 : 16} className="text-white" />
+                  {playOverlay(async () => downloaded)}
                 </div>
                 <div className="min-w-0 flex-1">
                   <div className="text-[13px] font-medium text-white truncate">Downloaded</div>
@@ -458,11 +476,14 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }`
                   }
                 >
-                  <CoverArt
-                    src={pl.cover_url}
-                    alt={pl.title}
-                    className={gridMode ? 'w-full aspect-square rounded' : 'w-10 h-10 rounded'}
-                  />
+                  <div className={`relative shrink-0 ${gridMode ? 'w-full' : ''}`}>
+                    <CoverArt
+                      src={pl.cover_url}
+                      alt={pl.title}
+                      className={gridMode ? 'w-full aspect-square rounded' : 'w-10 h-10 rounded'}
+                    />
+                    {playOverlay(() => tracksOf({ kind: 'playlist', item: pl }))}
+                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] font-medium text-white truncate">{pl.title}</div>
                     <div className="text-[11px] text-[#8e8e8e] truncate">
@@ -506,12 +527,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }`
                   }
                 >
-                  <CoverArt
-                    src={alb.cover_url}
-                    alt={alb.title}
-                    variant="album"
-                    className={gridMode ? 'w-full aspect-square rounded' : 'w-10 h-10 rounded'}
-                  />
+                  <div className={`relative shrink-0 ${gridMode ? 'w-full' : ''}`}>
+                    <CoverArt
+                      src={alb.cover_url}
+                      alt={alb.title}
+                      variant="album"
+                      className={gridMode ? 'w-full aspect-square rounded' : 'w-10 h-10 rounded'}
+                    />
+                    {playOverlay(() => tracksOf({ kind: 'album', item: alb }))}
+                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] font-medium text-white truncate">{alb.title}</div>
                     <div className="text-[11px] text-[#8e8e8e] truncate">Album &bull; {alb.artist}</div>
@@ -544,16 +568,15 @@ export const Sidebar: React.FC<SidebarProps> = ({
                         }`
                   }
                 >
-                  <CoverArt
-                    src={art.image_url}
-                    alt={art.name}
-                    variant="artist"
-                    className={
-                      gridMode
-                        ? 'w-full aspect-square rounded-full'
-                        : 'w-10 h-10 rounded-full'
-                    }
-                  />
+                  <div className={`relative shrink-0 ${gridMode ? 'w-full' : ''}`}>
+                    <CoverArt
+                      src={art.image_url}
+                      alt={art.name}
+                      variant="artist"
+                      className={gridMode ? 'w-full aspect-square rounded-full' : 'w-10 h-10 rounded-full'}
+                    />
+                    {playOverlay(() => tracksOf({ kind: 'artist', item: art }), true)}
+                  </div>
                   <div className="min-w-0 flex-1">
                     <div className="text-[13px] font-medium text-white truncate">{art.name}</div>
                     <div className="text-[11px] text-[#8e8e8e] truncate">Artist</div>

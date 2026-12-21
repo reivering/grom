@@ -1,5 +1,5 @@
-import React, { createContext, useCallback, useContext, useEffect, useMemo, useState } from 'react';
-import { kvGet, kvSet } from '../lib/downloads';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { autoDownloadKeys, downloadTracks, kvGet, kvSet } from '../lib/downloads';
 import { useAuth } from './AuthContext';
 import { api } from '../api';
 import type { LibrarySnapshot, PlaylistDetail, Track } from '../types';
@@ -86,6 +86,19 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  // Download songs newly added to lists the user downloaded. A playlist is refetched only when its size changes.
+  const seenCounts = useRef(new Map<string, number>());
+  useEffect(() => {
+    const keys = autoDownloadKeys();
+    if (keys.includes('liked')) void downloadTracks(library.liked_tracks);
+    for (const pl of library.playlists) {
+      const key = `playlist:${pl.id}`;
+      if (!keys.includes(key) || seenCounts.current.get(key) === pl.track_count) continue;
+      seenCounts.current.set(key, pl.track_count);
+      void api.getPlaylist(pl.id).then((d) => downloadTracks(d.tracks)).catch(() => seenCounts.current.delete(key));
+    }
+  }, [library]);
 
   const likedIds = useMemo(() => new Set(library.liked_tracks.map((t) => t.id)), [library.liked_tracks]);
   const albumIds = useMemo(() => new Set(library.saved_albums.map((a) => a.id)), [library.saved_albums]);

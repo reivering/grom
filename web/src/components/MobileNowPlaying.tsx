@@ -15,7 +15,7 @@ import {
 } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
 import { formatTime } from '../lib/format';
 import { isDeviceTrack } from '../lib/localFiles';
@@ -36,7 +36,8 @@ interface MobileNowPlayingProps {
 }
 
 const Scrubber: React.FC = () => {
-  const { currentTrack, currentTime, duration, seek } = usePlayer();
+  const { currentTrack, seek } = usePlayer();
+  const { currentTime, duration } = usePlayerProgress();
   const pct = duration > 0 ? Math.min(100, (currentTime / duration) * 100) : 0;
   return (
     <div>

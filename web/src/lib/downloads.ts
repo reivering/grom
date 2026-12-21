@@ -8,7 +8,7 @@
  * private loopback server (window.__GROM_DL_BASE__). IndexedDB keeps only the metadata.
  */
 import { useEffect, useState } from 'react';
-import { apiUrl, getAuthToken, getTrackCoverUrl } from '../api';
+import { apiUrl, canPlayWebmOpus, getAuthToken, getTrackCoverUrl } from '../api';
 import type { Track } from '../types';
 import { isDeviceTrack } from './localFiles';
 
@@ -161,6 +161,7 @@ function downloadUrl(track: Track): string {
   if (track.artist) p.set('artist', track.artist);
   if (track.duration_sec) p.set('duration', String(track.duration_sec));
   if (track.youtube_id) p.set('youtube_id', track.youtube_id);
+  if (!canPlayWebmOpus()) p.set('compat', 'mp4');
   return apiUrl(`/api/download?${p.toString()}`);
 }
 
@@ -247,6 +248,14 @@ export async function downloadTracks(tracks: Track[]): Promise<void> {
     notify();
     pump();
   }
+}
+
+/** Lists (e.g. "liked", "playlist:<id>") the user downloaded: songs added to them later download too. */
+const AUTO_KEY = 'grom_auto_download';
+export const autoDownloadKeys = (): string[] => JSON.parse(localStorage.getItem(AUTO_KEY) || '[]');
+export function setAutoDownload(key: string, on: boolean) {
+  const keys = autoDownloadKeys().filter((k) => k !== key);
+  localStorage.setItem(AUTO_KEY, JSON.stringify(on ? [...keys, key] : keys));
 }
 
 export async function removeDownloads(ids: string[]): Promise<void> {

@@ -19,7 +19,7 @@ import {
 } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
 import { NoteMarkers } from './SongNotes';
 import { ArtistLinks } from './ArtistLinks';
@@ -46,8 +46,6 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     currentTrack,
     isPlaying,
     isBuffering,
-    currentTime,
-    duration,
     volume,
     muted,
     shuffle,
@@ -65,6 +63,7 @@ export const PlayerBar: React.FC<PlayerBarProps> = ({
     cycleRepeat,
     toggleAutoplay,
   } = usePlayer();
+  const { currentTime, duration } = usePlayerProgress();
 
   const { isLiked, toggleLike } = useLibrary();
 

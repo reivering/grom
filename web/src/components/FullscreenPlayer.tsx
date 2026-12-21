@@ -16,7 +16,7 @@ import {
 } from 'lucide-react';
 import { useLibrary } from '../context/LibraryContext';
 import { getTrackCoverUrl } from '../api';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
 import { formatTime } from '../lib/format';
 import { ArtistLinks } from './ArtistLinks';
@@ -39,8 +39,6 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
     currentTrack,
     isPlaying,
     isBuffering,
-    currentTime,
-    duration,
     volume,
     muted,
     shuffle,
@@ -55,6 +53,7 @@ export const FullscreenPlayer: React.FC<FullscreenPlayerProps> = ({
     toggleShuffle,
     cycleRepeat,
   } = usePlayer();
+  const { currentTime, duration } = usePlayerProgress();
   const { isLiked, toggleLike } = useLibrary();
 
   useEffect(() => {

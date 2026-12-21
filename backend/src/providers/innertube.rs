@@ -12,6 +12,13 @@ use crate::error::AppError;
 pub const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
 
 #[derive(Clone, Debug)]
+pub struct AudioVariant {
+    pub url: String,
+    pub content_type: String,
+    pub content_length: Option<u64>,
+}
+
+#[derive(Clone, Debug)]
 pub struct DirectAudioStream {
     pub youtube_id: String,
     pub url: String,
@@ -20,6 +27,25 @@ pub struct DirectAudioStream {
     pub content_length: Option<u64>,
     pub user_agent: String,
     pub duration_sec: Option<u64>,
+    /// Best `audio/mp4` (AAC) variant for clients that can't play `audio/webm` (e.g. iOS Safari).
+    pub mp4_fallback: Option<AudioVariant>,
+}
+
+impl DirectAudioStream {
+    /// Return an `audio/mp4` view of this stream when requested by a client that can't decode WebM/Opus.
+    pub fn for_compat(&self, mp4: bool) -> Self {
+        if !mp4 || self.content_type.starts_with("audio/mp4") {
+            return self.clone();
+        }
+        if let Some(alt) = &self.mp4_fallback {
+            let mut out = self.clone();
+            out.url = alt.url.clone();
+            out.content_type = alt.content_type.clone();
+            out.content_length = alt.content_length;
+            return out;
+        }
+        self.clone()
+    }
 }
 
 struct CachedVisitor {
@@ -399,6 +425,47 @@ impl InnerTubeClient {
             .and_then(|v| v.as_str())
             .map(String::from);
 
+        let mp4_fallback = if content_type.starts_with("audio/mp4") {
+            None
+        } else {
+            formats
+                .iter()
+                .filter(|f| {
+                    f.get("mimeType")
+                        .and_then(|m| m.as_str())
+                        .is_some_and(|m| m.starts_with("audio/mp4"))
+                        && f.get("url").and_then(|u| u.as_str()).is_some()
+                        && !f.get("isDrc").and_then(|d| d.as_bool()).unwrap_or(false)
+                })
+                .max_by_key(|f| {
+                    let is_original = f
+                        .pointer("/audioTrack/audioIsDefault")
+                        .and_then(|d| d.as_bool())
+                        .unwrap_or(true);
+                    let bitrate = f
+                        .get("averageBitrate")
+                        .or_else(|| f.get("bitrate"))
+                        .and_then(|b| b.as_u64())
+                        .unwrap_or(0);
+                    (is_original, bitrate)
+                })
+                .and_then(|f| {
+                    let url = f.get("url")?.as_str()?.to_string();
+                    let mime = f.get("mimeType")?.as_str()?;
+                    let ct = mime.split(';').next().unwrap_or("audio/mp4").trim().to_string();
+                    let cl = f
+                        .get("contentLength")
+                        .and_then(|v| v.as_str())
+                        .and_then(|s| s.parse::<u64>().ok())
+                        .or_else(|| f.get("contentLength").and_then(|v| v.as_u64()));
+                    Some(AudioVariant {
+                        url,
+                        content_type: ct,
+                        content_length: cl,
+                    })
+                })
+        };
+
         Ok(DirectAudioStream {
             youtube_id: video_id.to_string(),
             url,
@@ -407,6 +474,7 @@ impl InnerTubeClient {
             content_length,
             user_agent: VISIONOS_USER_AGENT.to_string(),
             duration_sec,
+            mp4_fallback,
         })
     }
 }

@@ -5,14 +5,15 @@ import { ArtistLinks } from '../components/ArtistLinks';
 import { CoverArt } from '../components/CoverArt';
 import { SongNotes } from '../components/SongNotes';
 import { TrackCredits } from '../components/TrackCredits';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
 import { parseLrc } from '../lib/format';
 import type { LyricsResponse } from '../types';
 
 /** Fetches lyrics for the current track and tracks the active synced line. */
 export function useTrackLyrics() {
-  const { currentTrack, currentTime } = usePlayer();
+  const { currentTrack } = usePlayer();
+  const { currentTime } = usePlayerProgress();
   const [lyrics, setLyrics] = useState<LyricsResponse | null>(null);
   const [loading, setLoading] = useState(false);
 

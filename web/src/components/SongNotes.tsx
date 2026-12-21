@@ -1,12 +1,13 @@
 import React, { useState } from 'react';
 import { MessageSquare, Trash2 } from 'lucide-react';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
 import { useSongNotes } from '../lib/notes';
 
 /** Notes friends on this server left on the playing song, and a box to add one. */
 export const SongNotes: React.FC<{ className?: string }> = ({ className = '' }) => {
-  const { currentTrack, currentTime, seek } = usePlayer();
+  const { currentTrack, seek } = usePlayer();
+  const { currentTime } = usePlayerProgress();
   const { notes, add, remove } = useSongNotes(currentTrack);
   const [body, setBody] = useState('');
   // The moment the note is about: taken when you start writing, not when you finish.
@@ -122,7 +123,8 @@ export const SongNotes: React.FC<{ className?: string }> = ({ className = '' }) 
 
 /** Dots on a progress bar where friends left timed notes. */
 export const NoteMarkers: React.FC = () => {
-  const { currentTrack, duration } = usePlayer();
+  const { currentTrack } = usePlayer();
+  const { duration } = usePlayerProgress();
   const { notes } = useSongNotes(currentTrack);
   if (!duration) return null;
   return (

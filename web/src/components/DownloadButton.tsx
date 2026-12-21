@@ -1,22 +1,34 @@
-import React from 'react';
+import React, { useEffect } from 'react';
 import { ArrowDown } from 'lucide-react';
-import { downloadTracks, removeDownloads, summarize, useDownloadsVersion } from '../lib/downloads';
+import { downloadTracks, removeDownloads, setAutoDownload, summarize, useDownloadsVersion } from '../lib/downloads';
 import type { Track } from '../types';
 
 /**
  * Spotify-style download toggle for a whole list: outlined arrow when nothing is
  * downloaded, a progress ring while downloading, solid green when everything is saved.
  */
-export const DownloadButton: React.FC<{ tracks: Track[]; size?: number; className?: string; label?: boolean }> = ({
+export const DownloadButton: React.FC<{
+  tracks: Track[];
+  size?: number;
+  className?: string;
+  label?: boolean;
+  /** Keep this list downloaded: songs added later download too. */
+  autoKey?: string;
+}> = ({
   tracks,
+  autoKey,
   size = 30,
   className = '',
   label = false,
 }) => {
   useDownloadsVersion();
   const { downloaded, inProgress, eligible } = summarize(tracks);
+  const complete = eligible > 0 && downloaded === eligible;
+  // Lists fully downloaded before auto-download existed get it too.
+  useEffect(() => {
+    if (autoKey && complete) setAutoDownload(autoKey, true);
+  }, [autoKey, complete]);
   if (eligible === 0) return null;
-  const complete = downloaded === eligible;
   const busy = inProgress > 0;
   const on = complete || busy || downloaded > 0;
   const progress = eligible ? downloaded / eligible : 0;
@@ -24,11 +36,14 @@ export const DownloadButton: React.FC<{ tracks: Track[]; size?: number; classNam
   const onClick = () => {
     if (on && !busy && complete) {
       if (!window.confirm(`Remove ${downloaded} downloaded ${downloaded === 1 ? 'song' : 'songs'} from this device?`)) return;
+      if (autoKey) setAutoDownload(autoKey, false);
       void removeDownloads(tracks.map((t) => t.id));
     } else if (busy) {
       if (!window.confirm('Stop downloading and remove these downloads?')) return;
+      if (autoKey) setAutoDownload(autoKey, false);
       void removeDownloads(tracks.map((t) => t.id));
     } else {
+      if (autoKey) setAutoDownload(autoKey, true);
       void downloadTracks(tracks);
     }
   };

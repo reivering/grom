@@ -1,5 +1,5 @@
 import Hls from 'hls.js';
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { prewarmTrack } from '../lib/prewarm';
 import { getDownloadedAudioUrl, isDownloaded } from '../lib/downloads';
 import { api, buildHlsUrl, buildStreamUrl, getTrackCoverUrl } from '../api';
@@ -16,8 +16,6 @@ interface PlayerContextValue {
   currentIndex: number;
   isPlaying: boolean;
   isBuffering: boolean;
-  currentTime: number;
-  duration: number;
   volume: number;
   muted: boolean;
   shuffle: boolean;
@@ -45,6 +43,11 @@ interface PlayerContextValue {
   moveInQueue: (from: number, to: number) => void;
   jumpToQueueIndex: (index: number) => void;
   clearUpcoming: () => void;
+}
+
+interface PlayerProgressValue {
+  currentTime: number;
+  duration: number;
 }
 
 /** Cover for the Android media notification: an http(s) URL Android fetches itself, or for
@@ -88,6 +91,7 @@ async function nativeArtFor(track: Track): Promise<string> {
 }
 
 const PlayerContext = createContext<PlayerContextValue | null>(null);
+const PlayerProgressContext = createContext<PlayerProgressValue>({ currentTime: 0, duration: 0 });
 
 // ~2 minutes of retries (1s, 2s, 4s, 8s, then every 10s) before giving up on a stream.
 const MAX_RECOVERY_ATTEMPTS = 15;
@@ -282,7 +286,10 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         r.attempts += 1;
         setError(null);
         setIsBuffering(true);
-        const delay = Math.min(1000 * 2 ** (r.attempts - 1), 10000);
+        const canNativeHls = !Hls.isSupported() && audio.canPlayType('application/vnd.apple.mpegurl') !== '';
+        // If the first attempt failed with an unsupported format or never started, fall back to HLS quickly.
+        const firstHlsFallback = !r.recorded && r.attempts === 1 && (Hls.isSupported() || canNativeHls);
+        const delay = firstHlsFallback ? 150 : Math.min(1000 * 2 ** (r.attempts - 1), 10000);
         r.timer = setTimeout(() => {
           r.timer = null;
           if (stale()) return;
@@ -295,9 +302,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
           if (hls) {
             hls.startLoad(at);
             startPlayback();
-          } else if (!r.recorded && r.attempts === 1 && Hls.isSupported()) {
-            // Direct stream never started: try the HLS route once before retrying direct.
-            attachHls();
+          } else if (firstHlsFallback) {
+            if (Hls.isSupported()) {
+              attachHls();
+            } else {
+              // iOS Safari native HLS fallback
+              audio.src = buildHlsUrl(track);
+              audio.load();
+              startPlayback();
+            }
           } else {
             attachDirect(at);
           }
@@ -889,45 +902,85 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     setQueue((prev) => (currentIndex >= 0 ? prev.slice(0, currentIndex + 1) : []));
   }, [currentIndex]);
 
+  const playerValue = useMemo<PlayerContextValue>(
+    () => ({
+      currentTrack,
+      queue,
+      currentIndex,
+      isPlaying,
+      isBuffering,
+      volume,
+      muted,
+      shuffle,
+      repeat,
+      autoplay,
+      isFetchingAutoplay,
+      codecLabel,
+      error,
+      playTrack,
+      playList,
+      togglePlay,
+      next,
+      prev,
+      seek,
+      setVolume,
+      toggleMute,
+      toggleShuffle,
+      cycleRepeat,
+      toggleAutoplay,
+      enqueue,
+      playNext,
+      startRadio,
+      removeFromQueue,
+      moveInQueue,
+      jumpToQueueIndex,
+      clearUpcoming,
+    }),
+    [
+      currentTrack,
+      queue,
+      currentIndex,
+      isPlaying,
+      isBuffering,
+      volume,
+      muted,
+      shuffle,
+      repeat,
+      autoplay,
+      isFetchingAutoplay,
+      codecLabel,
+      error,
+      playTrack,
+      playList,
+      togglePlay,
+      next,
+      prev,
+      seek,
+      setVolume,
+      toggleMute,
+      toggleShuffle,
+      cycleRepeat,
+      toggleAutoplay,
+      enqueue,
+      playNext,
+      startRadio,
+      removeFromQueue,
+      moveInQueue,
+      jumpToQueueIndex,
+      clearUpcoming,
+    ]
+  );
+
+  const progressValue = useMemo<PlayerProgressValue>(
+    () => ({ currentTime, duration }),
+    [currentTime, duration]
+  );
+
   return (
-    <PlayerContext.Provider
-      value={{
-        currentTrack,
-        queue,
-        currentIndex,
-        isPlaying,
-        isBuffering,
-        currentTime,
-        duration,
-        volume,
-        muted,
-        shuffle,
-        repeat,
-        autoplay,
-        isFetchingAutoplay,
-        codecLabel,
-        error,
-        playTrack,
-        playList,
-        togglePlay,
-        next,
-        prev,
-        seek,
-        setVolume,
-        toggleMute,
-        toggleShuffle,
-        cycleRepeat,
-        toggleAutoplay,
-        enqueue,
-        playNext,
-        startRadio,
-        removeFromQueue,
-        moveInQueue,
-        jumpToQueueIndex,
-        clearUpcoming,
-      }}
-    >
-      {children}
+    <PlayerContext.Provider value={playerValue}>
+      <PlayerProgressContext.Provider value={progressValue}>
+        {children}
+      </PlayerProgressContext.Provider>
     </PlayerContext.Provider>
   );
 };
@@ -936,4 +989,8 @@ export function usePlayer(): PlayerContextValue {
   const ctx = useContext(PlayerContext);
   if (!ctx) throw new Error('usePlayer must be used within PlayerProvider');
   return ctx;
+}
+
+export function usePlayerProgress(): PlayerProgressValue {
+  return useContext(PlayerProgressContext);
 }

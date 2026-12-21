@@ -320,7 +320,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
               </>
             )}
             {view.kind !== 'artist' && (
-              <DownloadButton tracks={tracks} size={26} className="w-10 h-10 justify-center -ml-1" />
+              <DownloadButton tracks={tracks} size={26} className="w-10 h-10 justify-center -ml-1" autoKey={view.kind === 'liked' ? 'liked' : view.kind === 'playlist' ? `playlist:${view.id}` : undefined} />
             )}
             <div className="flex-1" />
             <button
@@ -414,7 +414,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
               <span>Radio</span>
             </button>
 
-            {view.kind !== 'artist' && <DownloadButton tracks={tracks} size={30} className="ml-1" />}
+            {view.kind !== 'artist' && <DownloadButton tracks={tracks} size={30} className="ml-1" autoKey={view.kind === 'liked' ? 'liked' : view.kind === 'playlist' ? `playlist:${view.id}` : undefined} />}
 
             {view.kind === 'playlist' && playlist && (
               <>

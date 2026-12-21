@@ -208,6 +208,20 @@ export function buildHlsUrl(track: Track): string {
   return apiUrl(`/api/hls/playlist.m3u8?${params.toString()}`);
 }
 
+let _webmOpus: boolean | null = null;
+/** True if this browser's <audio> can decode Opus in WebM (false on iOS Safari / older WebKit). */
+export function canPlayWebmOpus(): boolean {
+  if (_webmOpus !== null) return _webmOpus;
+  if (typeof document === 'undefined') return true;
+  try {
+    const a = document.createElement('audio');
+    _webmOpus = a.canPlayType('audio/webm; codecs="opus"') !== '';
+  } catch {
+    _webmOpus = true;
+  }
+  return _webmOpus;
+}
+
 export function buildStreamUrl(track: Track): string {
   const params = new URLSearchParams();
   params.set('id', track.id);
@@ -215,6 +229,7 @@ export function buildStreamUrl(track: Track): string {
   if (track.artist) params.set('artist', track.artist);
   if (track.duration_sec) params.set('duration', String(track.duration_sec));
   if (track.youtube_id) params.set('youtube_id', track.youtube_id);
+  if (!canPlayWebmOpus()) params.set('compat', 'mp4');
   return apiUrl(`/api/stream?${params.toString()}`);
 }
 
@@ -400,6 +415,7 @@ export const api = {
           artist: track.artist,
           duration: track.duration_sec ?? undefined,
           youtube_id: track.youtube_id ?? undefined,
+          compat: canPlayWebmOpus() ? undefined : 'mp4',
         }),
       }
     ),
@@ -415,6 +431,7 @@ export const api = {
           artist: track.artist,
           duration: track.duration_sec ?? undefined,
           youtube_id: track.youtube_id ?? undefined,
+          compat: canPlayWebmOpus() ? undefined : 'mp4',
         })),
       }),
     }),

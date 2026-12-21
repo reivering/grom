@@ -2,7 +2,7 @@ import React from 'react';
 import { Heart, Loader2, Pause, Play } from 'lucide-react';
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
-import { usePlayer } from '../context/PlayerContext';
+import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
 import { isDeviceTrack } from '../lib/localFiles';
 import { CoverArt } from './CoverArt';
@@ -13,7 +13,8 @@ interface MiniPlayerProps {
 
 /** Floating, cover-tinted mini player shown above the bottom nav on phones. */
 export const MiniPlayer: React.FC<MiniPlayerProps> = ({ onOpen }) => {
-  const { currentTrack, isPlaying, isBuffering, currentTime, duration, error, togglePlay } = usePlayer();
+  const { currentTrack, isPlaying, isBuffering, error, togglePlay } = usePlayer();
+  const { currentTime, duration } = usePlayerProgress();
   const { isLiked, toggleLike } = useLibrary();
   const cover = getTrackCoverUrl(currentTrack);
   const color = useCoverColor(cover);

@@ -24,13 +24,15 @@ use crate::{
 pub struct CachedStream {
     pub stream: DirectAudioStream,
     pub expires_at: Instant,
-    /// First bytes of the audio, prefetched on preresolve so playback can start without
-    /// waiting on the upstream CDN (which often takes several hundred ms to respond).
-    pub head: Option<Bytes>,
+    /// First bytes of the audio keyed by upstream URL, prefetched on preresolve so playback
+    /// starts in <1 ms without waiting on the upstream CDN.
+    pub head: Option<(String, Bytes)>,
 }
 
 /// ~15 s of audio at typical bitrates: enough to start instantly while the rest streams.
 const HEAD_BYTES: u64 = 256 * 1024;
+/// Smaller first chunk on cold (uncached) starts so the first audio frame arrives faster.
+const FIRST_CHUNK_SIZE: u64 = 256 * 1024;
 
 #[derive(Deserialize)]
 pub struct StreamParams {
@@ -39,6 +41,7 @@ pub struct StreamParams {
     pub artist: Option<String>,
     pub duration: Option<u64>,
     pub youtube_id: Option<String>,
+    pub compat: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -50,6 +53,10 @@ pub struct PreResolveResponse {
 }
 
 impl StreamParams {
+    fn wants_mp4(&self) -> bool {
+        self.compat.as_deref() == Some("mp4")
+    }
+
     fn cache_key(&self) -> String {
         let artist = self.artist.as_deref().unwrap_or("");
         self.id
@@ -137,8 +144,8 @@ async fn cached_head(state: &AppState, key: &str, url: &str) -> Option<Bytes> {
     let cache = state.stream_cache.read().await;
     cache
         .get(key)
-        .filter(|e| e.stream.url == url && e.expires_at > Instant::now())
-        .and_then(|e| e.head.clone())
+        .filter(|e| e.expires_at > Instant::now())
+        .and_then(|e| e.head.as_ref().filter(|(u, _)| u == url).map(|(_, b)| b.clone()))
 }
 
 /// Download and remember the first HEAD_BYTES of a resolved track.
@@ -187,9 +194,10 @@ async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream
     }
     let mut cache = state.stream_cache.write().await;
     if let Some(entry) = cache.get_mut(&key)
-        && entry.stream.url == resolved.url
+        && (entry.stream.url == resolved.url
+            || entry.stream.mp4_fallback.as_ref().is_some_and(|m| m.url == resolved.url))
     {
-        entry.head = Some(body);
+        entry.head = Some((resolved.url, body));
     } else {
         return true;
     }
@@ -229,11 +237,12 @@ async fn prepare(
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
 ) {
     let key = params.cache_key();
+    let mp4 = params.wants_mp4();
     for _ in 0..2 {
         let Ok((resolved, _)) = resolve_direct(&state, &params, false).await else {
             return;
         };
-        if prefetch_head(state.clone(), key.clone(), resolved).await {
+        if prefetch_head(state.clone(), key.clone(), resolved.for_compat(mp4)).await {
             break;
         }
     }
@@ -278,10 +287,12 @@ pub async fn preresolve(
     Json(params): Json<StreamParams>,
 ) -> Result<Json<PreResolveResponse>, AppError> {
     let key = params.cache_key();
+    let mp4 = params.wants_mp4();
     let (resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+    let selected = resolved.for_compat(mp4);
     let key2 = key.clone();
     let state2 = state.clone();
-    let first = resolved.clone();
+    let first = selected.clone();
     tokio::spawn(async move {
         if !prefetch_head(state2.clone(), key2, first).await {
             prepare(state2, params, None).await;
@@ -290,8 +301,8 @@ pub async fn preresolve(
     Ok(Json(PreResolveResponse {
         cache_key: key,
         cached: was_cached,
-        content_type: resolved.content_type,
-        duration_sec: resolved.duration_sec,
+        content_type: selected.content_type,
+        duration_sec: selected.duration_sec,
     }))
 }
 
@@ -300,51 +311,94 @@ pub async fn stream_audio(
     Query(params): Query<StreamParams>,
     req_headers: HeaderMap,
 ) -> Result<Response, AppError> {
-    let (mut resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+    let mp4 = params.wants_mp4();
+    let (resolved_raw, was_cached) = resolve_direct(&state, &params, false).await?;
+    let mut resolved = resolved_raw.for_compat(mp4);
 
     // "Give me the rest of the song": answer with all of it, fetched upstream in 1 MB
     // ranges (YouTube throttles big ones). Answering with a single chunk instead makes
     // WebKit/GStreamer (desktop app) treat the chunk's end as the song's end.
     if let Some(start) = open_range_start(&req_headers)
-        && let Some(total) = resolved.content_length.filter(|t| start < *t)
+        && let Some(mut total) = resolved.content_length.filter(|t| start < *t)
     {
-        let mut head = if start == 0 {
+        let head = if start == 0 {
             cached_head(&state, &params.cache_key(), &resolved.url)
                 .await
                 .filter(|h| (h.len() as u64) < total)
         } else {
             None
         };
-        let skip = |head: &Option<Bytes>| start + head.as_ref().map_or(0, |h| h.len() as u64);
-        let mut first = fetch_chunk(&state, &resolved, skip(&head), total).await?;
+
+        // Fast path: head is already in RAM (and tail-verified by prefetch_head).
+        // Return 206 immediately (<1 ms TTFB) and stream the rest from upstream in parallel.
+        if let Some(head_bytes) = head {
+            let next_from = start + head_bytes.len() as u64;
+            let (st, rs) = (state.clone(), resolved.clone());
+            let rest = futures_util::stream::iter((next_from..total).step_by(MAX_CHUNK_SIZE as usize))
+                .map(move |from| {
+                    let (st, rs) = (st.clone(), rs.clone());
+                    async move {
+                        let r = fetch_chunk(&st, &rs, from, MAX_CHUNK_SIZE, total)
+                            .await
+                            .map_err(std::io::Error::other)?;
+                        if r.status() != StatusCode::PARTIAL_CONTENT {
+                            return Err(std::io::Error::other(format!("upstream HTTP {}", r.status())));
+                        }
+                        Ok(r.bytes_stream().map_err(std::io::Error::other))
+                    }
+                })
+                .buffered(3)
+                .try_flatten();
+            let body = futures_util::stream::once(async move { Ok::<_, std::io::Error>(head_bytes) })
+                .chain(rest);
+            return Response::builder()
+                .status(StatusCode::PARTIAL_CONTENT)
+                .header(header::CONTENT_TYPE, resolved.content_type.as_str())
+                .header(header::ACCEPT_RANGES, "bytes")
+                .header(header::CACHE_CONTROL, "no-store")
+                .header(header::CONTENT_LENGTH, total - start)
+                .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", total - 1))
+                .body(Body::from_stream(body))
+                .map_err(|e| AppError::Internal(e.to_string()));
+        }
+
+        // Cold path: fetch a smaller first chunk (256 KB) for faster time-to-first-audio,
+        // then 1 MB chunks with 3x parallel prefetch.
+        let mut first = fetch_chunk(&state, &resolved, start, FIRST_CHUNK_SIZE, total).await?;
         if matches!(first.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
-            resolved = resolve_direct(&state, &params, true).await?.0;
-            head = None;
-            if resolved.content_length != Some(total) {
+            resolved = resolve_direct(&state, &params, true).await?.0.for_compat(mp4);
+            if start == 0 {
+                if let Some(new_total) = resolved.content_length.filter(|t| *t > 0) {
+                    total = new_total;
+                }
+            } else if resolved.content_length != Some(total) {
                 return Err(AppError::Upstream("Audio changed while refreshing".into()));
             }
-            first = fetch_chunk(&state, &resolved, start, total).await?;
+            first = fetch_chunk(&state, &resolved, start, FIRST_CHUNK_SIZE, total).await?;
         }
         if first.status() != StatusCode::PARTIAL_CONTENT {
             return Err(AppError::Upstream(format!("Audio stream returned HTTP {}", first.status())));
         }
-        let next_from = skip(&head) + MAX_CHUNK_SIZE;
+        let next_from = start + FIRST_CHUNK_SIZE;
         let (st, rs) = (state.clone(), resolved.clone());
         let rest = futures_util::stream::iter((next_from..total).step_by(MAX_CHUNK_SIZE as usize))
             .map(move |from| {
                 let (st, rs) = (st.clone(), rs.clone());
                 async move {
-                    let r = fetch_chunk(&st, &rs, from, total).await.map_err(std::io::Error::other)?;
+                    let r = fetch_chunk(&st, &rs, from, MAX_CHUNK_SIZE, total)
+                        .await
+                        .map_err(std::io::Error::other)?;
                     if r.status() != StatusCode::PARTIAL_CONTENT {
                         return Err(std::io::Error::other(format!("upstream HTTP {}", r.status())));
                     }
                     Ok(r.bytes_stream().map_err(std::io::Error::other))
                 }
             })
-            .buffered(2)
+            .buffered(3)
             .try_flatten();
-        let body = futures_util::stream::iter(head.map(Ok::<_, std::io::Error>))
-            .chain(first.bytes_stream().map_err(std::io::Error::other))
+        let body = first
+            .bytes_stream()
+            .map_err(std::io::Error::other)
             .chain(rest);
         return Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
@@ -363,7 +417,7 @@ pub async fn stream_audio(
     let _ = was_cached;
     if matches!(upstream.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
         let (fresh, _) = resolve_direct(&state, &params, true).await?;
-        resolved = fresh;
+        resolved = fresh.for_compat(mp4);
         upstream = fetch_upstream(&state, &resolved, &req_headers).await?;
     }
 
@@ -411,7 +465,9 @@ pub async fn download_audio(
     State(state): State<AppState>,
     Query(params): Query<StreamParams>,
 ) -> Result<Response, AppError> {
-    let (mut resolved, _) = resolve_direct(&state, &params, false).await?;
+    let mp4 = params.wants_mp4();
+    let (resolved_raw, _) = resolve_direct(&state, &params, false).await?;
+    let mut resolved = resolved_raw.for_compat(mp4);
     let mut attempt = 0;
     let body = loop {
         match fetch_whole(&state, &resolved).await {
@@ -419,7 +475,7 @@ pub async fn download_audio(
             Err(e) if attempt >= 2 => return Err(e),
             Err(_) => {
                 attempt += 1;
-                resolved = resolve_direct(&state, &params, true).await?.0;
+                resolved = resolve_direct(&state, &params, true).await?.0.for_compat(mp4);
             }
         }
     };
@@ -500,9 +556,10 @@ async fn fetch_chunk(
     state: &AppState,
     resolved: &DirectAudioStream,
     from: u64,
+    size: u64,
     total: u64,
 ) -> Result<reqwest::Response, AppError> {
-    let end = (from + MAX_CHUNK_SIZE).min(total) - 1;
+    let end = (from + size).min(total) - 1;
     Ok(state
         .http
         .get(&resolved.url)
