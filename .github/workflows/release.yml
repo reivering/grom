@@ -9,6 +9,10 @@ on:
 permissions:
   contents: write
 
+# Where the apps sync (sync/worker.js), built into them.
+env:
+  GROM_SYNC_URL: https://grom-sync.grom-music.workers.dev
+
 jobs:
   build-linux:
     name: Build Linux (x86_64)
