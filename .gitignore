@@ -9,6 +9,10 @@ android/debug.keystore
 android/*.apk
 android/*.idsig
 
+# iPhone build artifacts
+ios/build/
+ios/*.ipa
+
 # Node / Web
 web/node_modules/
 web/dist/

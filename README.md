@@ -1,4 +1,4 @@
-<img src="assets/icon.svg" width="64" height="64" alt="">
+<img src="assets/screenshot.jpg" alt="Grom's home screen: playlists, mixes and albums on black">
 
 # Grom
 
@@ -48,6 +48,17 @@ Builds and signs `/data/grom/android/grom.apk` using the local Android SDK (`bui
 cd /data/grom/web && bun run build
 /data/grom/android/build-apk.sh
 ```
+
+## iPhone app
+
+Each release has `grom-ios.ipa` (iOS 16 or later). Like the Android app, it needs a Grom server. It is not signed by Apple, so install it with your own Apple ID; with a free one, reinstall it every 7 days.
+
+- **Linux:** connect the iPhone by USB, then `xtool auth login` once and `xtool install grom-ios.ipa`.
+- **Mac or Windows:** use AltStore or Sideloadly.
+
+Then turn on Developer Mode on the iPhone (Settings → Privacy & Security) and trust your Apple ID (Settings → General → VPN & Device Management).
+
+To build it on a Mac with Xcode: `cd web && bun run build`, then `ios/build-ipa.sh`.
 
 ## Using Grom responsibly
 
