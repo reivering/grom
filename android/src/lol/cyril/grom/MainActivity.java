@@ -44,6 +44,12 @@ public class MainActivity extends Activity {
     private static final String APP_HOST = "appassets.androidplatform.net";
     private static final int FILE_CHOOSER_REQUEST = 4201;
     private WebView webView;
+    private PublikGate gate; // null once signed in
+
+    static { System.loadLibrary("grom_backend"); }
+    /** Starts the built-in backend (backend/src/lib.rs). JSON with its address, or an error text. */
+    private static native String localBackend(String dbPath);
+
     private ValueCallback<Uri[]> fileCallback;
     private long lastBackAt = 0L;
     private OnBackInvokedCallback backCallback;
@@ -151,6 +157,7 @@ public class MainActivity extends Activity {
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
                 if (APP_HOST.equals(uri.getHost())) {
+                    if ("/__local".equals(uri.getPath())) return serveLocalBackend();
                     return serveAsset(uri.getPath());
                 }
                 return super.shouldInterceptRequest(view, request);
@@ -168,7 +175,16 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
         setContentView(root);
-        webView.loadUrl("https://" + APP_HOST + "/index.html");
+        gate = new PublikGate(this, () -> {
+            root.removeView(gate);
+            gate = null;
+            Publik.startTelemetry(this);
+            webView.loadUrl("https://" + APP_HOST + "/index.html");
+        });
+        root.addView(gate, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
 
         // Android 13+ (and always with targetSdk 36) routes back through
         // OnBackInvokedDispatcher; onBackPressed is no longer called there.
@@ -186,6 +202,7 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
+        if (gate != null && gate.closeSignIn()) return;
         webView.evaluateJavascript(
                 "(function(){try{return window.__gromBack?!!window.__gromBack():false}catch(e){return false}})()",
                 result -> {
@@ -227,6 +244,17 @@ public class MainActivity extends Activity {
             return;
         }
         super.onActivityResult(requestCode, resultCode, data);
+    }
+
+    /** "Just play music": the backend runs inside the app, so no server is needed. */
+    private WebResourceResponse serveLocalBackend() {
+        String answer = localBackend(new java.io.File(getFilesDir(), "library.db").getPath());
+        boolean ok = answer.startsWith("{");
+        Map<String, String> headers = new HashMap<>();
+        headers.put("Cache-Control", "no-store");
+        return new WebResourceResponse(ok ? "application/json" : "text/plain", "UTF-8",
+                ok ? 200 : 500, ok ? "OK" : "Error", headers,
+                new java.io.ByteArrayInputStream(answer.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     private WebResourceResponse serveAsset(String path) {
@@ -406,7 +434,20 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onStart() {
+        super.onStart();
+        Publik.setForeground(true);
+    }
+
+    @Override
+    protected void onStop() {
+        Publik.setForeground(false);
+        super.onStop();
+    }
+
+    @Override
     protected void onDestroy() {
+        if (gate != null) gate.cancel();
         PlaybackService.listener = null;
         PlaybackService.stop(this);
         if (Build.VERSION.SDK_INT >= 33 && backCallback != null) {

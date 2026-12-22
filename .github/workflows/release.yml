@@ -42,15 +42,23 @@ jobs:
         working-directory: desktop
         run: cargo build --release
 
-      - name: Package Linux binary
+      - name: Build Rust server
+        working-directory: backend
+        run: cargo build --release
+
+      # grom-server: the server with the web app, run with GROM_STATIC_DIR=web
+      - name: Package Linux binary and server
         run: |
-          mkdir -p dist-release
+          mkdir -p dist-release grom-server
           tar -czf dist-release/grom-desktop-linux-x86_64.tar.gz -C desktop/target/release grom-desktop
+          cp backend/target/release/grom-backend grom-server/
+          cp -r web/dist grom-server/web
+          tar -czf dist-release/grom-server-linux-x86_64.tar.gz grom-server
 
       - uses: actions/upload-artifact@v4
         with:
           name: grom-linux
-          path: dist-release/grom-desktop-linux-x86_64.tar.gz
+          path: dist-release/*.tar.gz
 
   build-windows:
     name: Build Windows (x86_64)
@@ -165,6 +173,10 @@ jobs:
           bun install
           bun run build
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+
       - name: Restore stable signing key
         env:
           ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
@@ -187,9 +199,39 @@ jobs:
           name: grom-android
           path: dist-release/grom-android.apk
 
+  build-ios:
+    name: Build iPhone app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          bun install
+          bun run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
+      - name: Build unsigned IPA
+        run: |
+          ./ios/build-ipa.sh
+          mkdir -p dist-release
+          cp ios/Grom.ipa dist-release/grom-ios.ipa
+          python3 ios/altstore.py dist-release/grom-ios.ipa > dist-release/altstore.json
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grom-ios
+          path: dist-release/
+
   release:
     name: Publish GitHub Release
-    needs: [build-linux, build-windows, build-macos, build-android]
+    needs: [build-linux, build-windows, build-macos, build-android, build-ios]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:

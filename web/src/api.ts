@@ -78,15 +78,10 @@ export function setServerUrl(raw: string | null): string {
 
 const LOCAL_MODE_KEY = 'grom_local_mode';
 
-/** The desktop app has the backend built in, so it can play without a server. */
-export function canPlayLocally(): boolean {
-  const w = window as unknown as { __TAURI__?: { gromDesktop?: boolean } };
-  return Boolean(w.__TAURI__?.gromDesktop);
-}
-
+/** Playing without a server. Every app has the backend built in; the web page doesn't. */
 export function isLocalMode(): boolean {
   try {
-    return canPlayLocally() && localStorage.getItem(LOCAL_MODE_KEY) === '1';
+    return isNativeApp() && localStorage.getItem(LOCAL_MODE_KEY) === '1';
   } catch {
     return false;
   }
@@ -95,7 +90,7 @@ export function isLocalMode(): boolean {
 /** Start the built-in backend and point the app at it. Its port and token change on every launch. */
 export async function startLocalMode(): Promise<void> {
   const res = await fetch('/__local');
-  if (!res.ok) throw new Error(`Could not open the library on this computer: ${await res.text()}`);
+  if (!res.ok) throw new Error(`Could not open the library on this device: ${await res.text()}`);
   const { url, token } = (await res.json()) as { url: string; token: string };
   localStorage.setItem(LOCAL_MODE_KEY, '1');
   localStorage.setItem(SERVER_URL_KEY, url);

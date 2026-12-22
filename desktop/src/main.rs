@@ -50,18 +50,10 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
     }
 }
 
-/// "Play on this computer": the backend runs inside the app, so no server is needed.
-fn start_local(
-    running: &std::cell::OnceCell<(String, String)>,
-    library_db: &std::path::Path,
-) -> Response<Cow<'static, [u8]>> {
-    let started = match running.get() {
-        Some(local) => Ok(local),
-        None => grom_backend::start_local(&library_db.to_string_lossy())
-            .map(|local| running.get_or_init(|| local)),
-    };
-    let (status, body) = match started {
-        Ok((url, token)) => (200, format!(r#"{{"url":"{url}","token":"{token}"}}"#)),
+/// "Just play music": the backend runs inside the app, so no server is needed.
+fn start_local(library_db: &std::path::Path) -> Response<Cow<'static, [u8]>> {
+    let (status, body) = match grom_backend::local_backend(&library_db.to_string_lossy()) {
+        Ok(json) => (200, json),
         Err(e) => (500, e),
     };
     Response::builder()
@@ -115,8 +107,6 @@ fn main() {
     let _ = std::fs::create_dir_all(&data_dir);
     let downloads_dir = data_dir.join("downloads");
     let library_db = data_dir.join("library.db");
-    // Address and token of the built-in backend, started the first time the app asks for it.
-    let local = std::cell::OnceCell::new();
     // Linux: WebKitGTK can't play blob: audio, so downloads live on disk and play from a
     // private loopback server (see downloads.rs). Other platforms keep them in IndexedDB.
     let disk_base = if cfg!(target_os = "linux") {
@@ -137,7 +127,7 @@ fn main() {
             if req.uri().path().starts_with(downloads::PREFIX) {
                 downloads::handle(&downloads_dir, &req)
             } else if req.uri().path() == "/__local" {
-                start_local(&local, &library_db)
+                start_local(&library_db)
             } else {
                 serve_asset(req.uri().path())
             }

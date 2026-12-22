@@ -54,6 +54,8 @@ On Arch Linux:
 sudo pacman -S --needed git curl base-devel rust bun yt-dlp
 ```
 
+> **Without building:** each release has `grom-server-linux-x86_64.tar.gz` with the server and the web app. Unpack it and run `GROM_STATIC_DIR=web ./grom-backend` inside `grom-server/`, then open `http://localhost:3002`. Steps 2 and 3 are only for building it yourself.
+
 ### 2. Clone the repository
 
 ```bash

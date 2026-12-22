@@ -23,6 +23,7 @@ mkdir -p "$WORK/gen" "$WORK/classes" "$WORK/res/mipmap-anydpi-v26" "$WORK/res/dr
 
 # Copy built web frontend into assets/www
 cp -r "$WEB_DIST"/* "$WORK/assets/www/"
+cp "$REPO_ROOT/desktop/publik-app-token.txt" "$WORK/assets/"
 
 # Generate crisp OLED monochrome adaptive launcher icon (XML vector)
 cat > "$WORK/res/mipmap-anydpi-v26/ic_launcher.xml" <<'EOF'
@@ -103,8 +104,26 @@ d8 --lib "$PLATFORM" \
     --output "$WORK" \
     $(find "$WORK/classes" -name "*.class")
 
-# 5. Add classes.dex to APK
-python3 -c "import zipfile; z = zipfile.ZipFile('$WORK/grom-unaligned.apk', 'a', zipfile.ZIP_DEFLATED); z.write('$WORK/classes.dex', 'classes.dex'); z.close()"
+# 5. Build the backend as a native library, so the app can play without a server
+NDK="${ANDROID_NDK_HOME:-${ANDROID_NDK_LATEST_HOME:-$(ls -d "$SDK"/ndk/* | sort -V | tail -n 1)}}"
+NDK_BIN="$NDK/toolchains/llvm/prebuilt/linux-x86_64/bin"
+for pair in aarch64-linux-android:arm64-v8a armv7-linux-androideabi:armeabi-v7a x86_64-linux-android:x86_64; do
+    target="${pair%%:*}"; abi="${pair##*:}"; env_name="${target//-/_}"
+    clang="$NDK_BIN/${target/armv7-/armv7a-}24-clang"
+    # 16 KB pages: newer Android phones refuse libraries built for 4 KB only
+    env "CC_$env_name=$clang" "AR_$env_name=$NDK_BIN/llvm-ar" \
+        "CARGO_TARGET_${env_name^^}_LINKER=$clang" \
+        "CARGO_TARGET_${env_name^^}_RUSTFLAGS=-C link-arg=-Wl,-z,max-page-size=16384 -C strip=symbols" \
+        cargo rustc --release --lib --crate-type cdylib --target "$target" --manifest-path "$REPO_ROOT/backend/Cargo.toml"
+    mkdir -p "$WORK/lib/$abi"
+    cp "$REPO_ROOT/backend/target/$target/release/libgrom_backend.so" "$WORK/lib/$abi/"
+done
+
+# Add classes.dex and the native libraries to the APK
+(cd "$WORK" && python3 -c "
+import glob, zipfile
+with zipfile.ZipFile('grom-unaligned.apk', 'a', zipfile.ZIP_DEFLATED) as z:
+    for f in ['classes.dex', *glob.glob('lib/*/*.so')]: z.write(f)")
 
 # 6. Align APK
 zipalign -f -p 4 "$WORK/grom-unaligned.apk" "$WORK/grom-aligned.apk"
