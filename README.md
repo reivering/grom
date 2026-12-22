@@ -51,12 +51,17 @@ cd /data/grom/web && bun run build
 
 ## iPhone app
 
-Each release has `grom-ios.ipa` (iOS 16 or later). Like the Android app, it needs a Grom server. It is not signed by Apple, so install it with your own Apple ID; with a free one, reinstall it every 7 days.
+Each release has `grom-ios.ipa` (iOS 16 or later). It is not signed by Apple, so it is installed with your own Apple ID. With a free one, Apple makes it expire after 7 days unless something renews it. [SideStore](https://docs.sidestore.io/docs/installation/prerequisites) does that on the iPhone, in the background, and updates Grom too:
 
-- **Linux:** connect the iPhone by USB, then `xtool auth login` once and `xtool install grom-ios.ipa`.
-- **Mac or Windows:** use AltStore or Sideloadly.
+1. Install SideStore with its guide. You need a computer (Linux, Mac or Windows) only this once.
+2. In SideStore, open **Sources**, add the address below, and install Grom from it.
+3. Leave **Background Refresh** on in SideStore's settings, and LocalDevVPN connected.
 
-Then turn on Developer Mode on the iPhone (Settings → Privacy & Security) and trust your Apple ID (Settings → General → VPN & Device Management).
+```
+https://github.com/reivering/grom/releases/latest/download/altstore.json
+```
+
+The same address works in AltStore, which renews apps while its AltServer runs on a computer on your Wi-Fi. Without either, reinstall every 7 days: `xtool install grom-ios.ipa` on Linux, or Sideloadly on Mac and Windows.
 
 To build it on a Mac with Xcode: `cd web && bun run build`, then `ios/build-ipa.sh`.
 

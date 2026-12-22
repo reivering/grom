@@ -222,11 +222,12 @@ jobs:
           ./ios/build-ipa.sh
           mkdir -p dist-release
           cp ios/Grom.ipa dist-release/grom-ios.ipa
+          python3 ios/altstore.py dist-release/grom-ios.ipa > dist-release/altstore.json
 
       - uses: actions/upload-artifact@v4
         with:
           name: grom-ios
-          path: dist-release/grom-ios.ipa
+          path: dist-release/
 
   release:
     name: Publish GitHub Release
