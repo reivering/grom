@@ -5,13 +5,14 @@ import type { Track } from '../types';
 
 // Tracks we've already asked the server to resolve recently (server caches the result).
 const warmed = new Map<string, number>();
-// The same for batches. Apart, because the server skips some songs of a batch: pointing at one still prepares it.
+// The same for batches. Apart, because the server leaves songs it has never matched out of a batch.
 const batched = new Map<string, number>();
 const WARM_TTL_MS = 20 * 60 * 1000;
 
 /**
- * Ask the server to look up a track's audio before it's actually played, e.g. when the
- * finger touches a row or the mouse hovers it. The tap then starts in tens of ms.
+ * Ask the server to look up a track's audio before it's actually played. This can cost a
+ * YouTube search, so only call it for a song about to play, never on touch, hover or scroll:
+ * after too many searches YouTube refuses them all for a while.
  */
 export function prewarmTrack(track: Track | null | undefined): void {
   if (!track || isDeviceTrack(track) || isDownloaded(track.id)) return;
@@ -20,14 +21,6 @@ export function prewarmTrack(track: Track | null | undefined): void {
   if (last && now - last < WARM_TTL_MS) return;
   warmed.set(track.id, now);
   api.preresolve(track).catch(() => warmed.delete(track.id));
-}
-
-/** Props to spread on a clickable track element. */
-export function prewarmHandlers(track: Track | null | undefined) {
-  return {
-    onPointerEnter: () => prewarmTrack(track),
-    onPointerDown: () => prewarmTrack(track),
-  };
 }
 
 /** Prepare many tracks at once (e.g. the rows on screen), skipping ones done recently. */
@@ -47,7 +40,7 @@ export function prewarmMany(tracks: Track[]): void {
 
 /**
  * Watch rows (elements with data-warm-idx) inside a container and prepare the tracks
- * that are on screen once scrolling settles, so any visible song starts instantly.
+ * that are on screen once scrolling settles, so any song played before starts instantly.
  */
 export function observeVisibleTracks(
   container: HTMLElement,

@@ -5,7 +5,7 @@ import { ArtistLinks } from '../components/ArtistLinks';
 import { CardPlayButton } from '../components/CardPlayButton';
 import { CoverArt } from '../components/CoverArt';
 import { Avatar } from '../components/ProfileSheet';
-import { prewarmHandlers, prewarmMany } from '../lib/prewarm';
+import { prewarmMany } from '../lib/prewarm';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { getTimeGreeting } from '../lib/format';
@@ -27,7 +27,7 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
   const [discovery, setDiscovery] = useState<DiscoveryResponse | null>(null);
   const [refreshingDiscovery, setRefreshingDiscovery] = useState(false);
 
-  // Prepare every song shown on Home so any card starts instantly.
+  // Prepare the songs shown on Home that were played before, so they start instantly.
   useEffect(() => {
     prewarmMany([
       ...library.recently_played.slice(0, 16),
@@ -292,7 +292,6 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
               : discovery.made_for_you.slice(0, 8).map((track, idx) => (
               <div
                 key={`mfy-${track.id}-${idx}`}
-                {...prewarmHandlers(track)}
                 onClick={() => playTrack(track, discovery.made_for_you, idx)}
                 className="group cursor-pointer flex flex-col"
               >
@@ -338,7 +337,6 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
             {discovery.because_you_like.tracks.slice(0, 8).map((track, idx) => (
               <div
                 key={`byl-${track.id}-${idx}`}
-                {...prewarmHandlers(track)}
                 onClick={() => playTrack(track, discovery.because_you_like!.tracks, idx)}
                 className="group cursor-pointer flex flex-col"
               >
@@ -408,7 +406,6 @@ export const HomeView: React.FC<HomeViewProps> = ({ onNavigate, onOpenImportModa
             {library.recently_played.slice(0, 16).map((track, idx) => (
               <div
                 key={`${track.id}-${idx}`}
-                {...prewarmHandlers(track)}
                 onClick={() => playTrack(track, library.recently_played, idx)}
                 className="group cursor-pointer flex flex-col"
               >

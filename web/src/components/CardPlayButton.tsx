@@ -1,7 +1,6 @@
 import React from 'react';
 import { Pause, Play } from 'lucide-react';
 import { usePlayer } from '../context/PlayerContext';
-import { prewarmHandlers } from '../lib/prewarm';
 import type { Track } from '../types';
 
 /**
@@ -19,7 +18,6 @@ export const CardPlayButton: React.FC<{ track: Track; onPlay: () => void; title?
 
   return (
     <button
-      {...prewarmHandlers(track)}
       onClick={(e) => {
         e.stopPropagation();
         if (isCurrent) togglePlay();

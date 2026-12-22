@@ -380,7 +380,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       };
 
       // Direct stream first: one request, and starts in tens of ms when the server
-      // already resolved the track (preresolve on touch/hover, or the next-up track).
+      // already resolved the track (the next-up track, or a song played before that was on screen).
       attachDirect(0);
     },
     [recordPlay]
@@ -416,12 +416,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   // Pre-resolve next track AND auto-populate similar tracks when nearing end of queue
   useEffect(() => {
-    // Next few songs (and the previous one) so skipping either way is instant.
-    if (currentIndex >= 0) {
-      for (const i of [currentIndex + 1, currentIndex + 2, currentIndex + 3, currentIndex - 1]) {
-        if (i >= 0 && i < queue.length) prewarmTrack(queue[i]);
-      }
-    }
+    if (currentIndex >= 0) prewarmTrack(queue[currentIndex + 1]);
     if (
       autoplay &&
       repeat === 'off' &&

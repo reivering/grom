@@ -3,7 +3,7 @@ import { ArrowDownCircle, Clock, Heart, ListPlus, MoreVertical, Pause, Play, Plu
 import { getTrackCoverUrl } from '../api';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
-import { observeVisibleTracks, prewarmHandlers } from '../lib/prewarm';
+import { observeVisibleTracks } from '../lib/prewarm';
 import { formatTime } from '../lib/format';
 import { useBackLayer } from '../lib/backStack';
 import { isDeviceTrack } from '../lib/localFiles';
@@ -68,7 +68,6 @@ const TrackRow = React.memo(function TrackRow({
   return (
     <div
       data-warm-idx={idx}
-      {...prewarmHandlers(track)}
       onClick={() => {
         if (typeof window !== 'undefined' && window.innerWidth < 768) {
           if (isCurrent) a.toggle();
