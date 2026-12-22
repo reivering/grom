@@ -42,15 +42,23 @@ jobs:
         working-directory: desktop
         run: cargo build --release
 
-      - name: Package Linux binary
+      - name: Build Rust server
+        working-directory: backend
+        run: cargo build --release
+
+      # grom-server: the server with the web app, run with GROM_STATIC_DIR=web
+      - name: Package Linux binary and server
         run: |
-          mkdir -p dist-release
+          mkdir -p dist-release grom-server
           tar -czf dist-release/grom-desktop-linux-x86_64.tar.gz -C desktop/target/release grom-desktop
+          cp backend/target/release/grom-backend grom-server/
+          cp -r web/dist grom-server/web
+          tar -czf dist-release/grom-server-linux-x86_64.tar.gz grom-server
 
       - uses: actions/upload-artifact@v4
         with:
           name: grom-linux
-          path: dist-release/grom-desktop-linux-x86_64.tar.gz
+          path: dist-release/*.tar.gz
 
   build-windows:
     name: Build Windows (x86_64)
@@ -164,6 +172,10 @@ jobs:
         run: |
           bun install
           bun run build
+
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
 
       - name: Restore stable signing key
         env:

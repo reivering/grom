@@ -38,7 +38,7 @@ const CACHED_USER_KEY = 'grom_cached_user';
 /** The local account has no name, email or server to manage. */
 const forDisplay = (user: AuthUser | null): AuthUser | null =>
   user && isLocalMode()
-    ? { ...user, name: user.name || 'You', email: 'Saved on this computer', is_admin: false }
+    ? { ...user, name: user.name || 'You', email: 'Saved on this device', is_admin: false }
     : user;
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

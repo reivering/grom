@@ -635,9 +635,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
                     <h2 className="text-[16px] font-semibold text-white">Playing without a server</h2>
                   </div>
                   <p className="text-[13px] text-[#a7a7a7] mb-4">
-                    Your playlists and likes are saved on this computer only. Host your own Grom server
+                    Your playlists and likes are saved on this device only. Host your own Grom server
                     to keep them in sync on all your devices. What you have here isn't copied to the
-                    server; it stays on this computer.
+                    server; it stays on this device.
                   </p>
                   <button
                     onClick={disconnectServer}

@@ -4,15 +4,15 @@
 
 Fast, sleek, OLED monochrome music streaming app, on its own or with your own server — Rust (`axum`) backend + TypeScript (`React + Vite + Tailwind`) frontend, with a native **Rust desktop app** (`tao` + `wry`) and an **Android APK**.
 
-## Just play music (desktop)
+## Just play music
 
-Open the desktop app and choose **Just play music**: search, play, download and make playlists with no server. The backend runs inside the app, reachable only from that computer, and the library is saved in the app's data folder (`library.db`). Pasted YouTube links also need `yt-dlp` installed; everything else works without it.
+Open the desktop, Android or iPhone app and choose **Just play music**: search, play, download and make playlists with no server. The backend runs inside the app, reachable only from that device, and the library is saved in the app's data folder (`library.db`). Pasted YouTube links need `yt-dlp`, so they work on a computer that has it installed, or through a server.
 
-Host your own server (below) when you want your playlists and likes in sync on several devices. The library on your computer is not copied to the server. The Android app needs a server.
+Host your own server (below) when you want your playlists and likes in sync on several devices. The library on your device is not copied to the server. The web app always runs from a server.
 
 ## Self-hosted server & Jellyfin-style login
 
-The Android APK, and the desktop app if you choose **Connect to your server**, ask for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
+The apps ask, if you choose **Connect to your server**, for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
 
 ## Local files (on-device only)
 
@@ -43,7 +43,7 @@ cd /data/grom/desktop && cargo build --release
 
 ## Android APK
 
-Builds and signs `/data/grom/android/grom.apk` using the local Android SDK (`build-tools/36.0.0`, `platforms/android-36`, `jdk-21`):
+Builds and signs `/data/grom/android/grom.apk` using the local Android SDK (`build-tools/36.0.0`, `platforms/android-36`, `jdk-21`), the NDK (`ANDROID_NDK_HOME`) and Rust with the `aarch64-linux-android`, `armv7-linux-androideabi` and `x86_64-linux-android` targets:
 ```bash
 cd /data/grom/web && bun run build
 /data/grom/android/build-apk.sh

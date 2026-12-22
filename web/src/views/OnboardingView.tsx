@@ -10,7 +10,7 @@ import {
   Play,
   Server,
 } from 'lucide-react';
-import { api, canPlayLocally, getRecentServers } from '../api';
+import { api, isNativeApp, getRecentServers } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { parseMusicCsv } from '../lib/csv';
 
@@ -37,7 +37,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
   } = useAuth();
 
   const initialStep: Step = needsServer
-    ? canPlayLocally()
+    ? isNativeApp()
       ? 'start'
       : 'server'
     : user
@@ -91,7 +91,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
     try {
       await playLocally();
     } catch (err) {
-      setServerError(err instanceof Error ? err.message : 'Could not open the library on this computer');
+      setServerError(err instanceof Error ? err.message : 'Could not open the library on this device');
       setConnecting(false);
     }
   };
@@ -230,7 +230,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
             </h1>
             <p className="text-[13px] text-[#a3a3a3] mb-6">
               Search, play, download and make playlists. No server or Grom account needed. Your
-              library is saved on this computer.
+              library is saved on this device.
             </p>
 
             <button
@@ -288,7 +288,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
           </div>
         ) : step === 'server' ? (
           <div>
-            {canPlayLocally() && (
+            {isNativeApp() && (
               <button
                 type="button"
                 onClick={() => {

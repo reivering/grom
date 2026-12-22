@@ -46,12 +46,44 @@ pub struct AppState {
     pub started_at: Instant,
 }
 
-/// Runs the backend inside the desktop app for people without a server: reachable from this
-/// computer only, on a free port, signed in as one local account. Returns its address and token.
-pub fn start_local(db_path: &str) -> Result<(String, String), String> {
+/// The backend running inside an app, for people without a server.
+struct Local {
+    addr: SocketAddr,
+    token: String,
+    runtime: tokio::runtime::Runtime,
+}
+
+/// Starts the built-in backend once per app run and returns `{"url", "token"}` for the web UI.
+/// Call it again when the app comes back to the front: iOS closes the sockets of a suspended app,
+/// and then this opens the same address again, so the page keeps working.
+pub fn local_backend(db_path: &str) -> Result<String, String> {
+    static LOCAL: std::sync::Mutex<Option<Local>> = std::sync::Mutex::new(None);
+    let mut local = LOCAL.lock().map_err(|e| e.to_string())?;
+    let timeout = std::time::Duration::from_millis(500);
+    let answers = |l: &Local| std::net::TcpStream::connect_timeout(&l.addr, timeout).is_ok();
+    if !local.as_ref().is_some_and(answers) {
+        let before = local.take().map(|old| {
+            old.runtime.shutdown_timeout(timeout);
+            (old.addr, old.token)
+        });
+        *local = Some(start_local(db_path, before)?);
+    }
+    let Local { addr, token, .. } = local.as_ref().expect("just started");
+    Ok(format!(r#"{{"url":"http://{addr}","token":"{token}"}}"#))
+}
+
+/// Reachable from this device only, on a free port, signed in as one local account.
+/// `before`: the address and token to take over from a run whose socket was closed.
+fn start_local(db_path: &str, before: Option<(SocketAddr, String)>) -> Result<Local, String> {
     let db = Database::open(db_path).map_err(|e| e.to_string())?;
-    let token = db.local_session().map_err(|e| e.to_string())?;
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").map_err(|e| e.to_string())?;
+    let (addr, token) = match before {
+        Some(before) => before,
+        None => (
+            SocketAddr::from(([127, 0, 0, 1], 0)),
+            db.local_session().map_err(|e| e.to_string())?,
+        ),
+    };
+    let listener = std::net::TcpListener::bind(addr).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let config = Config {
@@ -62,8 +94,36 @@ pub fn start_local(db_path: &str) -> Result<(String, String), String> {
         ..Config::from_env()
     };
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    std::thread::spawn(move || runtime.block_on(serve(config, db, listener)));
-    Ok((format!("http://{addr}"), token))
+    runtime.spawn(serve(config, db, listener));
+    Ok(Local { addr, token, runtime })
+}
+
+/// For the iPhone app: `local_backend` as C. Returns the JSON, or an error text that doesn't
+/// start with `{`. The caller frees nothing; the few bytes per call are left behind.
+///
+/// # Safety
+/// `db_path` must be a valid C string.
+#[cfg(target_os = "ios")]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn grom_local_backend(db_path: *const std::ffi::c_char) -> *const std::ffi::c_char {
+    let path = unsafe { std::ffi::CStr::from_ptr(db_path) }.to_string_lossy();
+    let answer = local_backend(&path).unwrap_or_else(|e| e);
+    std::ffi::CString::new(answer).unwrap_or_default().into_raw()
+}
+
+/// For the Android app: `MainActivity.localBackend(String)`, with the same answer as above.
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_lol_cyril_grom_MainActivity_localBackend<'a>(
+    mut env: jni::JNIEnv<'a>,
+    _class: jni::objects::JClass<'a>,
+    db_path: jni::objects::JString<'a>,
+) -> jni::objects::JString<'a> {
+    let answer = match env.get_string(&db_path) {
+        Ok(path) => local_backend(&String::from(path)).unwrap_or_else(|e| e),
+        Err(e) => e.to_string(),
+    };
+    env.new_string(answer).unwrap_or_default()
 }
 
 /// The self-hosted server, configured from the environment.
@@ -250,9 +310,11 @@ mod tests {
         };
         let rt = tokio::runtime::Runtime::new().unwrap();
 
-        let (first, first_token) = start_local(path).unwrap();
-        let (second, second_token) = start_local(path).unwrap();
-        assert!(first.starts_with("http://127.0.0.1:"));
+        let one = start_local(path, None).unwrap();
+        let two = start_local(path, None).unwrap();
+        assert!(one.addr.ip().is_loopback());
+        let (first, first_token) = (format!("http://{}", one.addr), one.token.clone());
+        let (second, second_token) = (format!("http://{}", two.addr), two.token.clone());
         rt.block_on(async {
             let http = reqwest::Client::new();
             // No account form, no guest access: only the app's own token gets in.
@@ -274,6 +336,15 @@ mod tests {
             assert_eq!(status, 200);
             assert!(library.contains("Night drive"));
         });
+
+        // iOS closed the socket: the same address and token work again.
+        let before = (one.addr, one.token);
+        one.runtime.shutdown_timeout(std::time::Duration::from_secs(1));
+        let _back = start_local(path, Some(before)).unwrap();
+        let (status, library) =
+            rt.block_on(get(format!("{first}/api/library?token={first_token}")));
+        assert_eq!(status, 200);
+        assert!(library.contains("Night drive"));
         let _ = std::fs::remove_dir_all(dir);
     }
 }
