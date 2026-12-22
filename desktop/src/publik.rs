@@ -189,7 +189,13 @@ pub fn ensure_signed_in(ui: &mut dyn GateUi) -> (String, Value, Option<String>) 
             Err(e) => { ask(ui, &gate_screen("unreachable", None, None, Some(e), false), "", None); continue; }
         };
         let key = c["key"].as_str().unwrap_or_default().to_string();
-        let w = match read_wallet(&key) {
+        let answer = read_wallet(&key);
+        // Not in publik's module: a computer that signed in before still opens when publik does not answer, so downloads play offline.
+        if c["claimed"] == true && !matches!(answer, Ok((_, Some(_), _)) | Ok((401 | 403, _, _))) {
+            start_telemetry();
+            return (key, json!({ "claim_state": "claimed" }), c["choice"].as_str().map(String::from));
+        }
+        let w = match answer {
             Err(_) => { ask(ui, &gate_screen("unreachable", None, None, None, false), "", None); continue; }
             Ok((401, _, _)) if env_key.is_none() => { let _ = write_credential(&json!({})); continue; } // a revoked key: provision again
             Ok((_, None, message)) => { ask(ui, &gate_screen("unreachable", None, None, message, false), "", None); continue; }
@@ -211,6 +217,7 @@ pub fn ensure_signed_in(ui: &mut dyn GateUi) -> (String, Value, Option<String>) 
             if a == "timeout" { (sign_note, sign_poll) = (Some("No sign-in after 10 minutes. Click Sign in with publik to try again."), false); }
             continue;
         }
+        if let Some(mut saved) = read_credential().filter(|s| s["claimed"] != true) { saved["claimed"] = json!(true); let _ = write_credential(&saved); }
         let mut choice = if USES_AI { read_credential().and_then(|c| c["choice"].as_str().map(String::from)) } else { None };
         if USES_AI && choice.is_none() { choice = Some("publik".to_string()); set_choice(choice.as_deref()); } // no pay screen at start: publik is the choice; the app offers a plan when publik answers 402
         start_telemetry();
@@ -364,5 +371,30 @@ pub fn search(base_url: &str, api_key: &str, q: &str, count: u8) -> Result<Vec<V
         Ok((402, v)) => { let (message, url, _) = top_up_url_from_402(&v); Err((message, url)) }
         Ok((c, _)) => Err((format!("publik API answered {c}."), None)),
         Err(e) => Err((e, None)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct NoScreens;
+    impl GateUi for NoScreens {
+        fn show(&mut self, s: &Screen, _: Arc<AtomicBool>) -> Option<&'static str> { panic!("showed a screen: {}", s.body) }
+        fn open_url(&mut self, _: &str) {}
+    }
+
+    #[test]
+    fn opens_offline_after_a_sign_in() {
+        let dir = std::env::temp_dir().join(format!("grom-gate-{}", std::process::id()));
+        // SAFETY: the only test that touches the environment, before any other thread starts.
+        unsafe {
+            for name in ["XDG_CONFIG_HOME", "HOME", "LOCALAPPDATA"] { std::env::set_var(name, &dir); }
+            std::env::set_var("PUBLIK_ORIGIN", "http://127.0.0.1:9");
+            std::env::set_var("DO_NOT_TRACK", "1");
+        }
+        write_credential(&json!({ "key": "pk_test", "claimed": true })).unwrap();
+        assert_eq!(ensure_signed_in(&mut NoScreens).0, "pk_test");
+        let _ = std::fs::remove_dir_all(dir);
     }
 }

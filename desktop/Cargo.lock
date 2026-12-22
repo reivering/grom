@@ -1028,6 +1028,7 @@ dependencies = [
  "async-trait",
  "axum",
  "futures-util",
+ "jni",
  "regex",
  "reqwest",
  "rusqlite",
@@ -1046,7 +1047,7 @@ dependencies = [
 
 [[package]]
 name = "grom-desktop"
-version = "0.2.12"
+version = "0.3.0"
 dependencies = [
  "dirs",
  "grom-backend",

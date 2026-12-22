@@ -179,6 +179,7 @@ enum Publik {
                 continue
             }
             if status == 401 && envKey == nil { try? write(nil); continue } // a revoked key: provision again
+            if wallet == nil, status != 401, status != 403, readCredential()?.claimed == true { startTelemetry(); return } // publik is down
             guard let w = wallet else { _ = await ask(ui, gateScreen("unreachable", message: message)); continue }
             if !w.claimed {
                 // A UI with signIn: the sign-in runs inside the app, then the loop reads GET /wallet again. Only a UI with no

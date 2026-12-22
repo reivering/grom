@@ -23,6 +23,7 @@ mkdir -p "$WORK/gen" "$WORK/classes" "$WORK/res/mipmap-anydpi-v26" "$WORK/res/dr
 
 # Copy built web frontend into assets/www
 cp -r "$WEB_DIST"/* "$WORK/assets/www/"
+cp "$REPO_ROOT/desktop/publik-app-token.txt" "$WORK/assets/"
 
 # Generate crisp OLED monochrome adaptive launcher icon (XML vector)
 cat > "$WORK/res/mipmap-anydpi-v26/ic_launcher.xml" <<'EOF'
