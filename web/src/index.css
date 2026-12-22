@@ -113,6 +113,28 @@ input[type="range"].oled-slider:active::-moz-range-thumb {
   display: none;
 }
 
+.lyric-line {
+  color: rgb(255 255 255 / 0.4);
+  transform: scale(0.95);
+  transform-origin: left center;
+  transition: color 0.4s, filter 0.4s, transform 0.5s cubic-bezier(0.22, 1, 0.36, 1);
+}
+.lyric-line[aria-current] {
+  color: #fff;
+  transform: none;
+}
+/* Touch devices only: CSS blur lags in the Linux desktop app. */
+@media (pointer: coarse) {
+  .lyric-line {
+    filter: blur(var(--lyric-blur));
+  }
+}
+@media (hover: hover) {
+  .lyric-line:not([aria-current]):hover {
+    color: rgb(255 255 255 / 0.75);
+  }
+}
+
 .lyrics-fade-mask {
   -webkit-mask-image: linear-gradient(
     to bottom,

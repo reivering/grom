@@ -1,4 +1,4 @@
-import React, { useEffect, useRef } from 'react';
+import React, { useRef } from 'react';
 import {
   ChevronDown,
   Heart,
@@ -19,7 +19,7 @@ import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
 import { formatTime } from '../lib/format';
 import { isDeviceTrack } from '../lib/localFiles';
-import { useTrackLyrics } from '../views/LyricsView';
+import { SyncedLyrics, useTrackLyrics } from '../views/LyricsView';
 import { ArtistLinks } from './ArtistLinks';
 import { CoverArt } from './CoverArt';
 import { NoteMarkers, SongNotes } from './SongNotes';
@@ -91,22 +91,12 @@ const PlayButton: React.FC<{ size?: number; inverted?: boolean }> = ({ size = 64
   );
 };
 
-/** Lyrics lines styled like a karaoke sheet: sung lines bright, upcoming lines dark. */
+/** Lyrics for the current track, in the player's preview card or the full-screen sheet. */
 const LyricsLines: React.FC<{ preview?: boolean }> = ({ preview }) => {
-  const { currentTrack, seek } = usePlayer();
+  const { currentTrack } = usePlayer();
   const { lyrics, loading, syncedLines, activeIndex } = useTrackLyrics();
-  const boxRef = useRef<HTMLDivElement | null>(null);
-  const activeRef = useRef<HTMLElement | null>(null);
 
-  useEffect(() => {
-    const box = boxRef.current;
-    const el = activeRef.current;
-    if (!box || !el) return;
-    const top = el.offsetTop - box.clientHeight * (preview ? 0.1 : 0.3);
-    box.scrollTo({ top: Math.max(0, top), behavior: 'smooth' });
-  }, [activeIndex, preview]);
-
-  const textCls = preview ? 'text-[20px] leading-[1.3]' : 'text-[24px] leading-[1.3]';
+  const textCls = preview ? 'text-[22px]' : 'text-[30px]';
 
   if (!currentTrack) return null;
   if (loading) {
@@ -118,25 +108,12 @@ const LyricsLines: React.FC<{ preview?: boolean }> = ({ preview }) => {
 
   if (syncedLines.length > 0) {
     return (
-      <div
-        ref={boxRef}
-        className={`overflow-y-auto no-scrollbar ${preview ? 'h-[260px] pointer-events-none' : 'h-full'}`}
-      >
-        <div className={`flex flex-col gap-3 ${preview ? 'pb-10' : 'pt-4 pb-[45vh]'}`}>
-          {syncedLines.map((line, i) => (
-            <button
-              key={`${line.time}-${i}`}
-              ref={i === activeIndex ? (el) => { activeRef.current = el; } : undefined}
-              onClick={() => seek(line.time)}
-              className={`text-left font-bold tracking-tight transition-colors duration-300 ${textCls} ${
-                i <= activeIndex ? 'text-white' : 'text-black/70'
-              }`}
-            >
-              {line.text || '♪'}
-            </button>
-          ))}
-        </div>
-      </div>
+      <SyncedLyrics
+        lines={syncedLines}
+        activeIndex={activeIndex}
+        textClass={textCls}
+        className={preview ? 'h-[260px] pointer-events-none' : 'h-full'}
+      />
     );
   }
 
@@ -170,7 +147,7 @@ const LyricsLines: React.FC<{ preview?: boolean }> = ({ preview }) => {
 const MobileLyrics: React.FC<{ color: string; onClose: () => void }> = ({ color, onClose }) => {
   const { currentTrack } = usePlayer();
   return (
-    <div className="fixed inset-0 z-[60] flex flex-col sheet-up" style={{ backgroundColor: color }}>
+    <div className="fixed inset-0 z-[60] flex flex-col sheet-up" style={{ background: `linear-gradient(180deg, ${color} 0%, #121212 100%)` }}>
       <div className="flex items-center gap-2 px-3 pt-3 pb-2 shrink-0">
         <button onClick={onClose} className="w-10 h-10 flex items-center justify-center text-white" aria-label="Close lyrics">
           <ChevronDown size={28} />
@@ -184,7 +161,7 @@ const MobileLyrics: React.FC<{ color: string; onClose: () => void }> = ({ color,
       <div className="flex-1 min-h-0 px-6">
         <LyricsLines />
       </div>
-      <div className="px-6 pt-2 pb-6 shrink-0" style={{ background: `linear-gradient(to top, ${color} 70%, transparent)` }}>
+      <div className="px-6 pt-2 pb-6 shrink-0">
         <Scrubber />
         <div className="flex justify-center mt-2">
           <PlayButton size={60} />
@@ -341,8 +318,7 @@ export const MobileNowPlaying: React.FC<MobileNowPlayingProps> = ({
           {currentTrack && (
             <div
               onClick={onOpenLyrics}
-              className="rounded-xl p-4 mb-8 overflow-hidden active:brightness-95"
-              style={{ backgroundColor: color, filter: 'saturate(1.1) brightness(1.15)' }}
+              className="rounded-xl p-4 mb-8 overflow-hidden bg-white/10"
             >
               <div className="flex items-center justify-between mb-3">
                 <span className="text-[16px] font-bold text-white">Lyrics</span>

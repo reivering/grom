@@ -70,6 +70,69 @@ export function useTrackLyrics() {
   return { lyrics, loading, syncedLines, activeIndex };
 }
 
+interface SyncedLyricsProps {
+  lines: ReturnType<typeof parseLrc>;
+  activeIndex: number;
+  textClass: string;
+  className?: string;
+}
+
+/** Apple Music style synced lines: the sung line is bright and full size, the others dim and soften with distance. */
+export const SyncedLyrics: React.FC<SyncedLyricsProps> = ({ lines, activeIndex, textClass, className = 'h-full' }) => {
+  const { seek } = usePlayer();
+  const boxRef = useRef<HTMLDivElement | null>(null);
+  const activeRef = useRef<HTMLButtonElement | null>(null);
+  const timer = useRef<number | undefined>(undefined);
+  const [browsing, setBrowsing] = useState(false);
+
+  // Scrolling by hand sharpens every line and pauses following for a moment.
+  const browse = () => {
+    setBrowsing(true);
+    window.clearTimeout(timer.current);
+    timer.current = window.setTimeout(() => setBrowsing(false), 3000);
+  };
+  useEffect(() => () => window.clearTimeout(timer.current), []);
+
+  useEffect(() => {
+    const box = boxRef.current;
+    const el = activeRef.current;
+    if (!box || !el || browsing) return;
+    box.scrollTo({ top: Math.max(0, el.offsetTop - box.clientHeight * 0.25), behavior: 'smooth' });
+  }, [lines, activeIndex, browsing]);
+
+  return (
+    // `relative` makes the lines' offsetTop count from this box, not from the page around it.
+    <div
+      ref={boxRef}
+      onTouchMove={browse}
+      onWheel={browse}
+      className={`relative overflow-y-auto no-scrollbar lyrics-fade-mask ${className}`}
+    >
+      <div className="flex flex-col gap-5 pt-20 pb-[60vh]">
+        {lines.map((line, i) => (
+          <button
+            key={`${line.time}-${i}`}
+            ref={i === activeIndex ? activeRef : null}
+            onClick={() => {
+              setBrowsing(false);
+              seek(line.time);
+            }}
+            aria-current={i === activeIndex || undefined}
+            className={`lyric-line text-left font-bold tracking-tight leading-[1.25] cursor-pointer ${textClass}`}
+            style={
+              {
+                '--lyric-blur': browsing ? '0px' : `${Math.min(Math.abs(i - activeIndex), 4) * 0.6}px`,
+              } as React.CSSProperties
+            }
+          >
+            {line.text || '•••'}
+          </button>
+        ))}
+      </div>
+    </div>
+  );
+};
+
 interface LyricsViewProps {
   compact?: boolean;
   onClose?: () => void;
@@ -81,12 +144,10 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
   onClose,
   onArtistClick,
 }) => {
-  const { currentTrack, seek } = usePlayer();
+  const { currentTrack } = usePlayer();
   // A soft glow in the cover's color. A big CSS blur of the cover glitches and lags in the Linux desktop app.
   const coverColor = useCoverColor(getTrackCoverUrl(currentTrack));
   const { lyrics, loading, syncedLines, activeIndex } = useTrackLyrics();
-  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
-  const activeRef = useRef<HTMLButtonElement | null>(null);
 
   useEffect(() => {
     if (!onClose) return;
@@ -96,15 +157,6 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
-
-  // Keep the active line positioned cleanly near the upper-third (like the reference)
-  useEffect(() => {
-    const container = scrollContainerRef.current;
-    const el = activeRef.current;
-    if (!container || !el) return;
-    const targetTop = el.offsetTop - container.clientHeight * 0.22;
-    container.scrollTo({ top: Math.max(0, targetTop), behavior: 'smooth' });
-  }, [activeIndex]);
 
   const renderLyricsBody = () => {
     if (!currentTrack) {
@@ -136,44 +188,17 @@ export const LyricsView: React.FC<LyricsViewProps> = ({
 
     if (syncedLines.length > 0) {
       return (
-        <div
-          ref={scrollContainerRef}
-          className={`h-full overflow-y-auto no-scrollbar lyrics-fade-mask ${
-            compact ? 'py-8' : 'py-16 pr-4'
-          }`}
-        >
-          <div className="flex flex-col gap-5 pb-[40vh]">
-            {syncedLines.map((line, i) => {
-              const isActive = i === activeIndex;
-              const isPast = i < activeIndex;
-              return (
-                <button
-                  key={`${line.time}-${i}`}
-                  ref={isActive ? activeRef : null}
-                  onClick={() => seek(line.time)}
-                  className={`text-left transition-all duration-300 leading-[1.32] tracking-tight font-bold cursor-pointer ${
-                    compact ? 'text-[20px]' : 'text-[24px] lg:text-[28px]'
-                  } ${
-                    isActive
-                      ? 'text-white'
-                      : isPast
-                        ? 'text-white/35 hover:text-white/70'
-                        : 'text-white/42 hover:text-white/75'
-                  }`}
-                >
-                  {line.text || '•••'}
-                </button>
-              );
-            })}
-          </div>
-        </div>
+        <SyncedLyrics
+          lines={syncedLines}
+          activeIndex={activeIndex}
+          textClass={compact ? 'text-[22px]' : 'text-[28px] lg:text-[34px]'}
+        />
       );
     }
 
     if (lyrics?.plain_lyrics) {
       return (
         <div
-          ref={scrollContainerRef}
           className={`h-full overflow-y-auto no-scrollbar lyrics-fade-mask ${
             compact ? 'py-8' : 'py-16 pr-4'
           }`}
