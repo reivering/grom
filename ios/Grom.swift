@@ -4,8 +4,25 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
+/// The built-in backend (backend/src/lib.rs): JSON with its address, or an error text.
+@_silgen_name("grom_local_backend") private func gromLocalBackend(_ dbPath: UnsafePointer<CChar>) -> UnsafePointer<CChar>
+
+/// "Just play music": the backend runs inside the app, so no server is needed.
+enum LocalBackend {
+    private static let queue = DispatchQueue(label: "lol.cyril.grom.backend")
+    private static var used = false // only on `queue`
+    static func start(_ done: @escaping @Sendable (String) -> Void) { queue.async { used = true; done(call()) } }
+    /// iOS closes the sockets of a suspended app; open them again before the page needs them.
+    static func resume() { queue.async { if used { _ = call() } } }
+    private static func call() -> String {
+        let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        return String(cString: gromLocalBackend(dir.appendingPathComponent("library.db").path))
+    }
+}
+
 @main struct GromApp: App {
     @StateObject private var gate = GateModel()
+    @Environment(\.scenePhase) private var phase
     init() { try? AVAudioSession.sharedInstance().setCategory(.playback) } // plays in the background and with the silent switch on
 
     var body: some Scene {
@@ -16,6 +33,7 @@ import WebKit
             }
             .preferredColorScheme(.dark)
             .task { await Publik.ensureSignedIn(gate); gate.signedIn = true }
+            .onChange(of: phase) { if $0 == .active { LocalBackend.resume() } }
         }
     }
 }
@@ -121,10 +139,24 @@ struct GromWebView: UIViewRepresentable {
     func updateUIView(_ view: WKWebView, context: Context) {}
 
     @MainActor final class Coordinator: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate {
+        private var tasks: Set<ObjectIdentifier> = [] // answers still owed to the page
         private let www = Bundle.main.resourceURL!.appendingPathComponent("www").standardizedFileURL
 
         func webView(_ view: WKWebView, start task: any WKURLSchemeTask) {
             let url = task.request.url!
+            if url.path == "/__local" {
+                tasks.insert(ObjectIdentifier(task))
+                LocalBackend.start { answer in
+                    DispatchQueue.main.async {
+                        guard self.tasks.remove(ObjectIdentifier(task)) != nil else { return } // the page went away
+                        let ok = answer.hasPrefix("{")
+                        task.didReceive(HTTPURLResponse(url: url, statusCode: ok ? 200 : 500, httpVersion: nil, headerFields: ["Content-Type": ok ? "application/json" : "text/plain", "Cache-Control": "no-store"])!)
+                        task.didReceive(Data(answer.utf8))
+                        task.didFinish()
+                    }
+                }
+                return
+            }
             var file = www.appendingPathComponent(url.path).standardizedFileURL
             if !file.path.hasPrefix(www.path + "/") || !FileManager.default.fileExists(atPath: file.path) { file = www.appendingPathComponent("index.html") }
             guard let data = try? Data(contentsOf: file) else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
@@ -133,7 +165,7 @@ struct GromWebView: UIViewRepresentable {
             task.didReceive(data)
             task.didFinish()
         }
-        func webView(_ view: WKWebView, stop task: any WKURLSchemeTask) {}
+        func webView(_ view: WKWebView, stop task: any WKURLSchemeTask) { tasks.remove(ObjectIdentifier(task)) }
 
         // iOS ends the page's process when memory is short; without this the app comes back blank.
         func webViewWebContentProcessDidTerminate(_ view: WKWebView) { view.reload() }

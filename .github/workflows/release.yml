@@ -213,6 +213,10 @@ jobs:
           bun install
           bun run build
 
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios
+
       - name: Build unsigned IPA
         run: |
           ./ios/build-ipa.sh

@@ -1,0 +1,59 @@
+name: iOS check (temporary)
+on: { push: { branches: [release-check] } }
+jobs:
+  check:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: oven-sh/setup-bun@v2
+      - run: cd web && bun install && bun run build
+      - uses: dtolnay/rust-toolchain@stable
+        with: { targets: 'aarch64-apple-ios,aarch64-apple-ios-sim' }
+      - run: ./ios/build-ipa.sh && unzip -l ios/Grom.ipa | head -30 && cp ios/Grom.ipa /tmp/Grom.ipa
+      - run: SDK=iphonesimulator ./ios/build-ipa.sh && codesign -fs - ios/build/Payload/Grom.app
+      - name: Simulator
+        run: |
+          mkdir -p shots
+          cat > /tmp/mock.py <<'PY'
+          import http.server, json
+          class H(http.server.BaseHTTPRequestHandler):
+              def go(self):
+                  n=int(self.headers.get('content-length') or 0); b=self.rfile.read(n)
+                  if 'installs' in self.path or 'telemetry' in self.path:
+                      j=json.loads(b); j.pop('app_token',None); print(self.path,j,flush=True)
+                  r={"key":"pk_test","base_url":"x","install_id":"i"} if 'installs' in self.path else {"claim_state":"claimed","plan":{"kind":"none"}}
+                  d=json.dumps(r).encode(); self.send_response(200); self.send_header('content-length',str(len(d))); self.end_headers(); self.wfile.write(d)
+              do_GET=do_POST=go
+              def log_message(self,*a): pass
+          http.server.ThreadingHTTPServer(('127.0.0.1',9911),H).serve_forever()
+          PY
+          python3 /tmp/mock.py > shots/mock.log 2>&1 &
+          ID=$(xcrun simctl list devices available -j | python3 -c "import json,sys; print([d['udid'] for v in json.load(sys.stdin)['devices'].values() for d in v if 'iPhone' in d['name']][-1])")
+          xcrun simctl bootstatus "$ID" -b
+          APP=ios/build/Payload/Grom.app
+          xcrun simctl install "$ID" $APP
+          export SIMCTL_CHILD_PUBLIK_ORIGIN=http://127.0.0.1:9911
+          shot() { sleep "$2"; xcrun simctl io "$ID" screenshot "shots/$1.png"; }
+          xcrun simctl launch "$ID" lol.cyril.grom; shot 1-start 40; xcrun simctl terminate "$ID" lol.cyril.grom
+          # The page can't be tapped from here: set the saved "local mode" flag and open the app again.
+          DATA=$(xcrun simctl get_app_container "$ID" lol.cyril.grom data)
+          find "$DATA" | grep -i localstorage
+          DB=$(find "$DATA" -name 'localstorage.sqlite3' | head -1)
+          sqlite3 "$DB" "PRAGMA wal_checkpoint(TRUNCATE); INSERT OR REPLACE INTO ItemTable VALUES('grom_local_mode', CAST(X'3100' AS BLOB)); SELECT key, length(value) FROM ItemTable;"
+          xcrun simctl launch "$ID" lol.cyril.grom; shot 2-local 25
+          find "$DATA" -name 'library.db*' -exec ls -l {} +
+          DBL=$(find "$DATA" -name library.db); sqlite3 "$DBL" "select email, onboarding_completed from users; select count(*) from sessions;"
+          PORT=$(sqlite3 "$DB" "select CAST(value AS TEXT) from ItemTable where key='grom_server_url'" | tr -d '\0' | sed 's/.*://')
+          echo "port $PORT"; curl -s "http://127.0.0.1:$PORT/api/health"; echo
+          TOKEN=$(sqlite3 "$DBL" "select token from sessions order by created_at desc limit 1")
+          curl -s -o /dev/null -w 'stream %{http_code} %{size_download} bytes\n' "http://127.0.0.1:$PORT/api/stream?token=$TOKEN&title=One+More+Time&artist=Daft+Punk&duration=320&compat=mp4&id=t1"
+          xcrun simctl launch "$ID" com.apple.Preferences; sleep 20; xcrun simctl launch "$ID" lol.cyril.grom; shot 3-back 8
+          curl -s "http://127.0.0.1:$PORT/api/health"; echo
+          cat shots/mock.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: check
+          path: |
+            shots
+            /tmp/Grom.ipa
