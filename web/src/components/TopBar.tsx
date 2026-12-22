@@ -253,19 +253,17 @@ export const TopBar: React.FC<TopBarProps> = ({
                     </span>
                     <span className="text-[11px] text-[#666] shrink-0">{isLocal ? 'Connect' : 'Switch'}</span>
                   </button>
-                  {!isLocal && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingProfile(false);
-                        void logout();
-                      }}
-                      className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
-                    >
-                      <LogOut size={13} />
-                      <span>Sign out</span>
-                    </button>
-                  )}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingProfile(false);
+                      void logout();
+                    }}
+                    className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                  >
+                    <LogOut size={13} />
+                    <span>Sign out</span>
+                  </button>
                 </div>
               )}
             </div>

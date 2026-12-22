@@ -69,6 +69,8 @@ enum Publik {
         try (c.map { try JSONEncoder().encode($0) } ?? Data("{}".utf8)).write(to: credentialURL, options: .atomic)
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: credentialURL.path)
     }
+    /// Forgets this phone's key, which also stops usage counting. The next sign-in gets a new one, for any account.
+    static func signOut() throws { try write(nil) }
     /// The person's answer to the plan screen: "publik", "own_key", or nil to ask again. Settings call it.
     static func setChoice(_ choice: String?) { if var c = readCredential() { c.choice = choice; try? write(c) } }
 
@@ -248,6 +250,7 @@ enum Publik {
         let env = ProcessInfo.processInfo.environment
         func say(_ result: String) { if env["PUBLIK_TELEMETRY_DEBUG"] == "1" { FileHandle.standardError.write(Data("publik-telemetry: \(event) -> \(result)\n".utf8)) } }
         if usageOff() { return say("off (opt-out)") }
+        if !signedIn { return say("off (signed out)") }
         let key = env["PUBLIK_API_KEY"] ?? readCredential()?.key
         var body: [String: Any] = ["v": 1, "app": appSlug, "install_id": telemetryInstallID, "event": event, "app_version": appVersion.hasPrefix("v") ? String(appVersion.dropFirst()) : appVersion, "os": "ios"]
         if let arch { body["arch"] = arch }

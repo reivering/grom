@@ -172,20 +172,18 @@ struct GromWebView: UIViewRepresentable {
         func webView(_ view: WKWebView, start task: any WKURLSchemeTask) {
             let url = task.request.url!
             if url.path == "/__local", !Publik.signedIn {
-                task.didReceive(HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "text/plain", "Cache-Control": "no-store"])!)
-                task.didReceive(Data("Sign in with publik first".utf8))
-                return task.didFinish()
+                return answer(task, 401, "Sign in with publik first")
+            }
+            if url.path == "/__signout" {
+                do { try Publik.signOut(); return answer(task, 200, "{}") } catch { return answer(task, 500, error.localizedDescription) }
             }
             if url.path == "/__local" {
                 Publik.startTelemetry()
                 tasks.insert(ObjectIdentifier(task))
-                LocalBackend.start { answer in
+                LocalBackend.start { reply in
                     DispatchQueue.main.async {
                         guard self.tasks.remove(ObjectIdentifier(task)) != nil else { return } // the page went away
-                        let ok = answer.hasPrefix("{")
-                        task.didReceive(HTTPURLResponse(url: url, statusCode: ok ? 200 : 500, httpVersion: nil, headerFields: ["Content-Type": ok ? "application/json" : "text/plain", "Cache-Control": "no-store"])!)
-                        task.didReceive(Data(answer.utf8))
-                        task.didFinish()
+                        self.answer(task, reply.hasPrefix("{") ? 200 : 500, reply)
                     }
                 }
                 return
@@ -196,6 +194,11 @@ struct GromWebView: UIViewRepresentable {
             let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
             task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type, "Content-Length": String(data.count)])!)
             task.didReceive(data)
+            task.didFinish()
+        }
+        private func answer(_ task: any WKURLSchemeTask, _ status: Int, _ body: String) {
+            task.didReceive(HTTPURLResponse(url: task.request.url!, statusCode: status, httpVersion: nil, headerFields: ["Content-Type": status == 200 ? "application/json" : "text/plain", "Cache-Control": "no-store"])!)
+            task.didReceive(Data(body.utf8))
             task.didFinish()
         }
         func webView(_ view: WKWebView, stop task: any WKURLSchemeTask) { tasks.remove(ObjectIdentifier(task)) }

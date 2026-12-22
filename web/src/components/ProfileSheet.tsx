@@ -141,18 +141,16 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpe
               </span>
             </span>
           </button>
-          {!isLocal && (
-            <button
-              onClick={() => {
-                onClose();
-                void logout();
-              }}
-              className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
-            >
-              <LogOut size={22} />
-              <span className="text-[15px]">Sign out</span>
-            </button>
-          )}
+          <button
+            onClick={() => {
+              onClose();
+              void logout();
+            }}
+            className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
+          >
+            <LogOut size={22} />
+            <span className="text-[15px]">Sign out</span>
+          </button>
         </div>
       </div>
     </div>

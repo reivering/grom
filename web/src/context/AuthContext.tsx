@@ -9,6 +9,7 @@ import {
   probeServer,
   setAuthToken,
   setServerUrl,
+  signOutOfPublik,
   startLocalMode,
 } from '../api';
 import type { AuthUser } from '../types';
@@ -149,6 +150,13 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const logout = useCallback(async () => {
+    if (isLocalMode()) {
+      if (!window.confirm('Sign out of publik? Your library and downloads stay on this device.')) return;
+      await signOutOfPublik();
+      localStorage.removeItem(CACHED_USER_KEY);
+      disconnectServer();
+      return;
+    }
     try {
       await api.logout();
     } catch {
@@ -157,7 +165,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     setAuthToken(null);
     localStorage.removeItem(CACHED_USER_KEY);
     setUser(null);
-  }, []);
+  }, [disconnectServer]);
 
   const completeOnboarding = useCallback(async () => {
     await api.completeOnboarding();

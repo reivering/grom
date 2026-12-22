@@ -550,79 +550,79 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
               </section>
 
               {!isLocal && (
-                <>
-                  <section className="rounded-xl bg-[#161616] border border-white/[0.08] p-5">
-                    <div className="flex items-center gap-2 mb-1">
-                      <KeyRound size={16} className="text-[#a7a7a7]" />
-                      <h2 className="text-[16px] font-semibold text-white">Change password</h2>
+                <section className="rounded-xl bg-[#161616] border border-white/[0.08] p-5">
+                  <div className="flex items-center gap-2 mb-1">
+                    <KeyRound size={16} className="text-[#a7a7a7]" />
+                    <h2 className="text-[16px] font-semibold text-white">Change password</h2>
+                  </div>
+                  <p className="text-[13px] text-[#8e8e8e] mb-4">
+                    Updating your password signs out all other devices while keeping this session active.
+                  </p>
+
+                  {pwError && <p className="mb-3 text-[13px] text-red-400">{pwError}</p>}
+                  {pwNotice && <p className="mb-3 text-[13px] text-emerald-400">{pwNotice}</p>}
+
+                  <form onSubmit={handleChangePassword} className="flex flex-col gap-3 max-w-md">
+                    <input
+                      type="password"
+                      autoComplete="current-password"
+                      value={pwForm.current}
+                      onChange={(e) => setPwForm({ ...pwForm, current: e.target.value })}
+                      placeholder="Current password"
+                      className={inputClass}
+                      required
+                    />
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={pwForm.next}
+                      onChange={(e) => setPwForm({ ...pwForm, next: e.target.value })}
+                      placeholder="New password (6+ characters)"
+                      minLength={6}
+                      className={inputClass}
+                      required
+                    />
+                    <input
+                      type="password"
+                      autoComplete="new-password"
+                      value={pwForm.confirm}
+                      onChange={(e) => setPwForm({ ...pwForm, confirm: e.target.value })}
+                      placeholder="Confirm new password"
+                      minLength={6}
+                      className={inputClass}
+                      required
+                    />
+                    <div className="pt-1">
+                      <button
+                        type="submit"
+                        disabled={pwBusy}
+                        className="h-10 px-5 rounded-full bg-white text-black text-[13px] font-bold hover:opacity-90 disabled:opacity-40 inline-flex items-center gap-2"
+                      >
+                        {pwBusy && <Loader2 size={14} className="animate-spin" />}
+                        Update password
+                      </button>
                     </div>
-                    <p className="text-[13px] text-[#8e8e8e] mb-4">
-                      Updating your password signs out all other devices while keeping this session active.
-                    </p>
-
-                    {pwError && <p className="mb-3 text-[13px] text-red-400">{pwError}</p>}
-                    {pwNotice && <p className="mb-3 text-[13px] text-emerald-400">{pwNotice}</p>}
-
-                    <form onSubmit={handleChangePassword} className="flex flex-col gap-3 max-w-md">
-                      <input
-                        type="password"
-                        autoComplete="current-password"
-                        value={pwForm.current}
-                        onChange={(e) => setPwForm({ ...pwForm, current: e.target.value })}
-                        placeholder="Current password"
-                        className={inputClass}
-                        required
-                      />
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={pwForm.next}
-                        onChange={(e) => setPwForm({ ...pwForm, next: e.target.value })}
-                        placeholder="New password (6+ characters)"
-                        minLength={6}
-                        className={inputClass}
-                        required
-                      />
-                      <input
-                        type="password"
-                        autoComplete="new-password"
-                        value={pwForm.confirm}
-                        onChange={(e) => setPwForm({ ...pwForm, confirm: e.target.value })}
-                        placeholder="Confirm new password"
-                        minLength={6}
-                        className={inputClass}
-                        required
-                      />
-                      <div className="pt-1">
-                        <button
-                          type="submit"
-                          disabled={pwBusy}
-                          className="h-10 px-5 rounded-full bg-white text-black text-[13px] font-bold hover:opacity-90 disabled:opacity-40 inline-flex items-center gap-2"
-                        >
-                          {pwBusy && <Loader2 size={14} className="animate-spin" />}
-                          Update password
-                        </button>
-                      </div>
-                    </form>
-                  </section>
-
-                  <section className="rounded-xl bg-[#161616] border border-white/[0.08] p-5 flex items-center justify-between gap-4">
-                    <div>
-                      <h2 className="text-[15px] font-semibold text-white">Sign out</h2>
-                      <p className="text-[13px] text-[#8e8e8e]">
-                        End your current session on this device.
-                      </p>
-                    </div>
-                    <button
-                      onClick={() => void logout()}
-                      className="h-9 px-4 rounded-full bg-white/10 hover:bg-red-500/20 hover:text-red-300 text-white text-[13px] font-medium transition-colors inline-flex items-center gap-2 shrink-0"
-                    >
-                      <LogOut size={14} />
-                      Sign out
-                    </button>
-                  </section>
-                </>
+                  </form>
+                </section>
               )}
+
+              <section className="rounded-xl bg-[#161616] border border-white/[0.08] p-5 flex items-center justify-between gap-4">
+                <div>
+                  <h2 className="text-[15px] font-semibold text-white">Sign out</h2>
+                  <p className="text-[13px] text-[#8e8e8e]">
+                    {isLocal
+                      ? 'Your library and downloads stay on this device.'
+                      : 'End your current session on this device.'}
+                  </p>
+                </div>
+                <button
+                  onClick={() => void logout()}
+                  className="h-9 px-4 rounded-full bg-white/10 hover:bg-red-500/20 hover:text-red-300 text-white text-[13px] font-medium transition-colors inline-flex items-center gap-2 shrink-0"
+                >
+                  <LogOut size={14} />
+                  Sign out
+                </button>
+              </section>
             </>
           )}
 

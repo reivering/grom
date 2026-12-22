@@ -58,6 +58,11 @@ final class Publik {
         return saved != null && saved.optBoolean("claimed");
     }
 
+    /** Forgets this phone's key, which also stops usage counting. The next sign-in gets a new one, for any account. */
+    static void signOut(Context c) {
+        file(c, "install").delete();
+    }
+
     /** Returns once the person is signed in. Runs off the main thread. */
     static void ensureSignedIn(Context c, GateUI ui) throws InterruptedException {
         String note = null;
@@ -146,6 +151,7 @@ final class Publik {
     }
 
     private static void send(Context c, String event) {
+        if (!signedIn(c)) return;
         new Thread(() -> {
             try {
                 AtomicFile f = file(c, "telemetry");

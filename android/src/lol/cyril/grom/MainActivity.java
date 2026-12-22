@@ -158,6 +158,10 @@ public class MainActivity extends Activity {
                 Uri uri = request.getUrl();
                 if (APP_HOST.equals(uri.getHost())) {
                     if ("/__local".equals(uri.getPath())) return serveLocalBackend();
+                    if ("/__signout".equals(uri.getPath())) {
+                        Publik.signOut(MainActivity.this);
+                        return text(200, "OK", "application/json", "{}");
+                    }
                     if ("/__publik".equals(uri.getPath())) {
                         runOnUiThread(() -> openGate(root));
                         return text(200, "OK", "text/html", "<body style=background:#000>");

@@ -15,13 +15,16 @@ pub const DONE: &str = "__publik_done__";
 pub const START: &str = "__publik_start__";
 /// Grom's own page. WebView2 has no custom schemes: wry serves them at this address there, but load_url does not translate.
 pub const HOME: &str = if cfg!(windows) { "http://grom.localhost/index.html" } else { "grom://localhost/index.html" };
-/// publik's page fills the window, so it gets a way back.
+/// publik's page fills the window, so it gets a way back. Nothing of its session stays: after signing out of Grom, the next
+/// sign-in can be another account.
 pub const CLOSE_BUTTON: &str = r#"
 if (location.hostname === 'publikhq.com' && window.top === window) addEventListener('DOMContentLoaded', () => {
+  const forget = () => document.cookie.split('; ').forEach((c) => { document.cookie = c.split('=')[0] + '=; Max-Age=0; Path=/'; });
+  if (location.pathname.startsWith('/embed/done')) forget();
   const b = document.createElement('button');
   b.textContent = 'Close';
   b.style.cssText = 'position:fixed;top:16px;right:16px;z-index:2147483647;padding:8px 18px;border:0;border-radius:999px;background:#fff;color:#000;font:600 14px system-ui,sans-serif;box-shadow:0 0 0 1px #0003;cursor:pointer';
-  b.onclick = () => window.ipc.postMessage('__publik_done__');
+  b.onclick = () => { forget(); window.ipc.postMessage('__publik_done__'); };
   document.body.append(b);
 });"#;
 

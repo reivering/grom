@@ -118,6 +118,12 @@ export async function startLocalMode(signIn = false): Promise<void> {
   setAuthToken(token);
 }
 
+/** The app forgets its publik key. The library and downloads stay on the device. */
+export async function signOutOfPublik(): Promise<void> {
+  const res = await fetch('/__signout', { method: 'POST' });
+  if (!res.ok) throw new Error(`Could not sign out: ${await res.text()}`);
+}
+
 export function leaveLocalMode() {
   localStorage.removeItem(LOCAL_MODE_KEY);
   setServerUrl(null);

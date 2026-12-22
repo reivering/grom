@@ -56,7 +56,11 @@ fn start_local(library_db: &std::path::Path) -> Response<Cow<'static, [u8]>> {
         return Response::builder().status(401).body(Cow::Borrowed(b"Sign in with publik first".as_slice())).expect("valid 401");
     }
     publik::start_telemetry();
-    let (status, body) = match grom_backend::local_backend(&library_db.to_string_lossy()) {
+    answer(grom_backend::local_backend(&library_db.to_string_lossy()))
+}
+
+fn answer(result: Result<String, String>) -> Response<Cow<'static, [u8]>> {
+    let (status, body) = match result {
         Ok(json) => (200, json),
         Err(e) => (500, e),
     };
@@ -134,6 +138,8 @@ fn main() {
                 downloads::handle(&downloads_dir, &req)
             } else if req.uri().path() == "/__local" {
                 start_local(&library_db)
+            } else if req.uri().path() == "/__signout" {
+                answer(publik::sign_out().map(|()| "{}".into()))
             } else if req.uri().path() == "/__publik" {
                 let _ = tx.send(gate::START.into());
                 Response::builder().header(CONTENT_TYPE, "text/html").body(Cow::Borrowed(b"<body style=background:#000>".as_slice())).expect("valid response")

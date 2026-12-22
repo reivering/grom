@@ -182,6 +182,9 @@ fn ask(ui: &mut dyn GateUi, screen: &Screen, key: &str, until: Option<fn(&Value)
 /// This computer has signed in before. Reads no network, so Grom opens at once, also offline.
 pub fn signed_in() -> bool { std::env::var("PUBLIK_API_KEY").is_ok_and(|k| !k.is_empty()) || read_credential().is_some_and(|c| c["claimed"] == true) }
 
+/// Forgets this computer's key, which also stops usage counting. The next sign-in gets a new one, for any account.
+pub fn sign_out() -> Result<(), String> { write_credential(&json!({})) }
+
 /// The gate (see the top of the file). Returns (key, wallet, choice) once the person is signed in; choice is None when USES_AI is false.
 /// None: the person went back.
 pub fn ensure_signed_in(ui: &mut dyn GateUi) -> Option<(String, Value, Option<String>)> {
@@ -309,6 +312,7 @@ fn telemetry_install_id() -> String {
 fn send_event(event: &str) {
     let say = |result: &str| if std::env::var("PUBLIK_TELEMETRY_DEBUG").as_deref() == Ok("1") { eprintln!("publik-telemetry: {event} -> {result}"); };
     if usage_off() { return say("off (opt-out)"); }
+    if !signed_in() { return say("off (signed out)"); }
     let install_id = telemetry_install_id(); // after the opt-out check: no telemetry.json when usage counts are off
     let key = std::env::var("PUBLIK_API_KEY").ok().or_else(|| read_credential().and_then(|c| c["key"].as_str().map(String::from))).filter(|k| k.starts_with("pk_"));
     let mut body = json!({ "v": 1, "app": APP_SLUG, "install_id": install_id, "event": event, "app_version": APP_VERSION.trim_start_matches(['v', 'V']), "os": OS });
