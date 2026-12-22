@@ -7,6 +7,8 @@ pub struct Config {
     pub ytdlp_path: String,
     pub stream_url_ttl_secs: u64,
     pub static_dir: Option<String>,
+    /// Where the library inside an app syncs. A server's own library is already shared.
+    pub sync_url: Option<String>,
     pub db_path: String,
 }
 
@@ -24,6 +26,7 @@ impl Config {
                 .and_then(|v| v.parse().ok())
                 .unwrap_or(4 * 60 * 60), // 4 hours
             static_dir: env::var("GROM_STATIC_DIR").ok(),
+            sync_url: None,
             db_path: env::var("GROM_DB_PATH").unwrap_or_else(|_| "grom.db".to_string()),
         }
     }

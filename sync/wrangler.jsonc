@@ -1,0 +1,12 @@
+{
+  "name": "grom-sync",
+  "main": "worker.js",
+  "compatibility_date": "2026-12-01",
+  "durable_objects": {
+    "bindings": [
+      { "name": "LIBRARIES", "class_name": "Library" },
+      { "name": "VISITORS", "class_name": "Visitor" }
+    ]
+  },
+  "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Visitor"] }]
+}

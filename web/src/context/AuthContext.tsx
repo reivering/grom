@@ -18,7 +18,7 @@ interface AuthContextValue {
   hasUsers: boolean;
   serverUrl: string;
   needsServer: boolean;
-  /** Playing without a server: the library lives in the desktop app. */
+  /** Playing without a server: the library lives in the app. */
   isLocal: boolean;
   loading: boolean;
   playLocally: () => Promise<void>;
@@ -38,7 +38,7 @@ const CACHED_USER_KEY = 'grom_cached_user';
 /** The local account has no name, email or server to manage. */
 const forDisplay = (user: AuthUser | null): AuthUser | null =>
   user && isLocalMode()
-    ? { ...user, name: user.name || 'You', email: 'Saved on this device', is_admin: false }
+    ? { ...user, name: user.name || 'You', email: 'Signed in with publik', is_admin: false }
     : user;
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {

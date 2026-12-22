@@ -1,13 +1,16 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { autoDownloadKeys, downloadTracks, kvGet, kvSet } from '../lib/downloads';
 import { useAuth } from './AuthContext';
-import { api } from '../api';
+import { api, type SyncAction, type SyncResult } from '../api';
 import type { LibrarySnapshot, PlaylistDetail, Track } from '../types';
 
 interface LibraryContextValue {
   library: LibrarySnapshot;
   loading: boolean;
   refresh: () => Promise<void>;
+  /** How the last sync with other devices went; null before the first one and on a server. */
+  sync: SyncResult | null;
+  syncNow: (action?: SyncAction) => Promise<SyncResult | null>;
   isLiked: (trackId: string) => boolean;
   isAlbumSaved: (albumId: string) => boolean;
   isArtistSaved: (artistId: string) => boolean;
@@ -57,7 +60,7 @@ const LibraryContext = createContext<LibraryContextValue | null>(null);
 
 export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [library, setLibrary] = useState<LibrarySnapshot>(EMPTY_LIBRARY);
-  const { user } = useAuth();
+  const { user, isLocal } = useAuth();
   const cacheKey = `library:${user?.id ?? ''}`;
   const [loading, setLoading] = useState(true);
 
@@ -86,6 +89,45 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   useEffect(() => {
     refresh();
   }, [refresh]);
+
+  const [sync, setSync] = useState<SyncResult | null>(null);
+  const syncNow = useCallback(async (action: SyncAction = { action: 'sync' }) => {
+    const result = await api.syncLibrary(action).catch(() => null); // the app is just waking up
+    if (result) setSync(result);
+    if (result?.changed) await refresh();
+    return result;
+  }, [refresh]);
+
+  // Sync when Grom opens or comes back to the front, and every 5 minutes while it's on screen.
+  useEffect(() => {
+    if (!isLocal) return;
+    let timer: number | undefined;
+    let stopped = false;
+    const run = async () => {
+      window.clearTimeout(timer);
+      if (document.hidden) return;
+      await syncNow();
+      window.clearTimeout(timer);
+      if (!stopped) timer = window.setTimeout(run, 300_000);
+    };
+    void run();
+    document.addEventListener('visibilitychange', run);
+    window.addEventListener('online', run);
+    return () => {
+      stopped = true;
+      window.clearTimeout(timer);
+      document.removeEventListener('visibilitychange', run);
+      window.removeEventListener('online', run);
+    };
+  }, [isLocal, syncNow]);
+
+  // And shortly after a change here.
+  const { liked_tracks, playlists, saved_albums, saved_artists } = library;
+  useEffect(() => {
+    if (!isLocal || loading) return;
+    const timer = window.setTimeout(() => void syncNow(), 3000);
+    return () => window.clearTimeout(timer);
+  }, [isLocal, loading, syncNow, liked_tracks, playlists, saved_albums, saved_artists]);
 
   // Download songs newly added to lists the user downloaded. A playlist is refetched only when its size changes.
   const seenCounts = useRef(new Map<string, number>());
@@ -283,6 +325,8 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
         library,
         loading,
         refresh,
+        sync,
+        syncNow,
         isLiked,
         isAlbumSaved,
         isArtistSaved,

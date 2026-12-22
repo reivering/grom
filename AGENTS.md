@@ -6,5 +6,6 @@
 - App token: publik-app-token.txt (public by design, committed) or PUBLIK_APP_TOKEN
 - 402: show error.message; Get a plan shows error.plan_embed_url (else error.embed_url) inside the app; error.top_up_url only for a command-line app or when neither is there
 - Show use: GET /wallet used_percent or prepaid_remaining_percent, never money
+- Grom must never spend a person's publik credit. Syncing doesn't use publik (backend/src/sync.rs): a code typed on the other device encrypts the library, and the sync server (sync/worker.js, Cloudflare) only sees ciphertext. The apps get its address at build time from `GROM_SYNC_URL`
 - Never print or log a key
 - Docs: https://publikhq.com/llms.txt, https://publikhq.com/developers, https://publikhq.com/skills/api.md

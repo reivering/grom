@@ -246,8 +246,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
               )}
             </button>
             <p className="text-[13px] text-[#a3a3a3] mt-3">
-              Search, play, download and make playlists right away. Your library is saved on this
-              device.
+              Search, play, download and make playlists right away. A code in Settings keeps
+              your playlists and likes the same on your other devices.
             </p>
 
             {serverError && (
@@ -269,8 +269,8 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
               <span>Use your own server</span>
             </button>
             <p className="text-[13px] text-[#a3a3a3] mt-3">
-              Host Grom yourself to keep playlists and likes in sync on all your devices. No publik
-              account needed.{' '}
+              Host Grom yourself, for you and the people you share it with. No publik account
+              needed.{' '}
               <a
                 href={SETUP_GUIDE_URL}
                 target="_blank"

@@ -245,7 +245,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                       <Server size={13} className="shrink-0" />
                       <span className="truncate">
                         {isLocal
-                          ? 'Sync with your own server'
+                          ? 'Use your own server'
                           : serverUrl
                             ? serverUrl.replace(/^https?:\/\//, '')
                             : 'Change server'}

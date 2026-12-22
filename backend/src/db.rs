@@ -6,6 +6,7 @@ use std::{
 
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
 use crate::{error::AppError, models::Track};
@@ -275,6 +276,12 @@ impl Database {
                 created_at INTEGER NOT NULL
             );
             CREATE INDEX IF NOT EXISTS song_notes_by_song ON song_notes (song_key);
+
+            CREATE TABLE IF NOT EXISTS sync_base (
+                id TEXT PRIMARY KEY,
+                tag TEXT NOT NULL,
+                doc TEXT NOT NULL
+            );
 
             CREATE TABLE IF NOT EXISTS user_liked_tracks (
                 user_id TEXT NOT NULL,
@@ -1257,6 +1264,67 @@ impl Database {
         Ok(())
     }
 
+    pub fn sync_code(&self) -> Result<Option<String>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.query_row("SELECT value FROM settings WHERE key = 'sync_code'", [], |r| r.get(0))
+            .optional()
+            .map_err(db_err)
+    }
+
+    /// Without a code this device also forgets what it last synced: it can go its own way, and
+    /// syncing again later then joins both libraries instead of deleting anything.
+    pub fn set_sync_code(&self, code: Option<&str>) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        match code {
+            Some(code) => conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_code', ?1)", params![code]),
+            None => conn
+                .execute("DELETE FROM settings WHERE key = 'sync_code'", [])
+                .and_then(|_| conn.execute("DELETE FROM sync_base", [])),
+        }
+        .map_err(db_err)?;
+        Ok(())
+    }
+
+    /// Replaces the library with what `merge` makes of it, in one step, so nothing the person does
+    /// meanwhile is lost. Returns the new library and whether it differs.
+    pub fn sync_library(
+        &self,
+        user_id: &str,
+        merge: impl FnOnce(&Value) -> Value,
+    ) -> Result<(Value, bool), AppError> {
+        let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let before = export_library(&tx, user_id)?;
+        import_library(&tx, user_id, &before, &merge(&before))?;
+        let after = export_library(&tx, user_id)?;
+        tx.commit().map_err(db_err)?;
+        let changed = before != after;
+        Ok((after, changed))
+    }
+
+    /// The version and content the sync server held after the last sync with this address.
+    pub fn sync_base(&self, id: &str) -> Result<Option<(String, Value)>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let row = conn
+            .query_row("SELECT tag, doc FROM sync_base WHERE id = ?1", params![id], |r| {
+                Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))
+            })
+            .optional()
+            .map_err(db_err)?;
+        Ok(row.and_then(|(tag, doc)| Some((tag, serde_json::from_str(&doc).ok()?))))
+    }
+
+    pub fn set_sync_base(&self, id: &str, tag: &str, doc: &Value) -> Result<(), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.execute(
+            "INSERT OR REPLACE INTO sync_base (id, tag, doc) SELECT ?1, ?2, ?3
+             WHERE NOT EXISTS (SELECT 1 FROM sync_base WHERE id = ?1 AND tag = ?2)",
+            params![id, tag, doc.to_string()],
+        )
+        .map_err(db_err)?;
+        Ok(())
+    }
+
     pub fn record_play(&self, user_id: &str, track: &Track) -> Result<(), AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
         let json = serde_json::to_string(track).map_err(db_err)?;
@@ -1430,4 +1498,82 @@ impl Database {
 pub struct TasteProfile {
     pub top_artists: Vec<String>,
     pub known_titles: std::collections::HashSet<String>,
+}
+
+/// The parts of a library that sync, by id. Play history stays on its device.
+fn export_library(conn: &Connection, user_id: &str) -> Result<Value, AppError> {
+    let section = |sql: &str| -> Result<Map<String, Value>, AppError> {
+        let mut stmt = conn.prepare(sql).map_err(db_err)?;
+        let rows = stmt
+            .query_map(params![user_id], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+            .map_err(db_err)?;
+        rows.map(|row| {
+            let (id, json) = row.map_err(db_err)?;
+            Ok((id, serde_json::from_str(&json).map_err(db_err)?))
+        })
+        .collect()
+    };
+    Ok(json!({
+        "likes": section(
+            "SELECT track_id, json_object('track', json(track_json), 'at', liked_at)
+             FROM user_liked_tracks WHERE user_id = ?1",
+        )?,
+        "playlists": section(
+            "SELECT id, json_object('title', title, 'subtitle', subtitle, 'description', description,
+                    'cover_url', cover_url, 'source', source, 'external_url', external_url,
+                    'pinned', pinned, 'created_at', created_at,
+                    'tracks', (SELECT json_group_array(json(track_json) ORDER BY position)
+                               FROM playlist_tracks WHERE playlist_id = p.id))
+             FROM playlists p WHERE user_id = ?1",
+        )?,
+        "albums": section(
+            "SELECT id, json_object('title', title, 'artist', artist, 'cover_url', cover_url, 'source', source,
+                    'external_url', external_url, 'saved_at', saved_at, 'tracks', json(tracks_json))
+             FROM saved_albums WHERE user_id = ?1",
+        )?,
+        "artists": section(
+            "SELECT id, json_object('name', name, 'image_url', image_url, 'source', source, 'saved_at', saved_at)
+             FROM saved_artists WHERE user_id = ?1",
+        )?,
+    }))
+}
+
+/// Writes what differs between two exports.
+fn import_library(conn: &Connection, user_id: &str, before: &Value, after: &Value) -> Result<(), AppError> {
+    let sections = [
+        ("likes", "DELETE FROM user_liked_tracks WHERE track_id = ?1 AND user_id = ?2",
+         "INSERT INTO user_liked_tracks (track_id, user_id, track_json, liked_at)
+          VALUES (?1, ?2, ?3 ->> 'track', ?3 ->> 'at')"),
+        // Its songs go with it.
+        ("playlists", "DELETE FROM playlists WHERE id = ?1 AND user_id = ?2",
+         "INSERT INTO playlists (id, user_id, title, subtitle, description, cover_url, source, external_url, pinned, created_at)
+          VALUES (?1, ?2, ?3 ->> 'title', ?3 ->> 'subtitle', ?3 ->> 'description', ?3 ->> 'cover_url', ?3 ->> 'source',
+                  ?3 ->> 'external_url', ?3 ->> 'pinned', ?3 ->> 'created_at')"),
+        ("albums", "DELETE FROM saved_albums WHERE id = ?1 AND user_id = ?2",
+         "INSERT INTO saved_albums (id, user_id, title, artist, cover_url, source, external_url, saved_at, tracks_json)
+          VALUES (?1, ?2, ?3 ->> 'title', ?3 ->> 'artist', ?3 ->> 'cover_url', ?3 ->> 'source', ?3 ->> 'external_url',
+                  ?3 ->> 'saved_at', ?3 ->> 'tracks')"),
+        ("artists", "DELETE FROM saved_artists WHERE id = ?1 AND user_id = ?2",
+         "INSERT INTO saved_artists (id, user_id, name, image_url, source, saved_at)
+          VALUES (?1, ?2, ?3 ->> 'name', ?3 ->> 'image_url', ?3 ->> 'source', ?3 ->> 'saved_at')"),
+    ];
+    let none = Map::new();
+    for (name, delete, insert) in sections {
+        let [before, after] = [before, after].map(|l| l[name].as_object().unwrap_or(&none));
+        for id in before.keys().filter(|id| before.get(*id) != after.get(*id)) {
+            conn.execute(delete, params![id, user_id]).map_err(db_err)?;
+        }
+        for (id, item) in after.iter().filter(|(id, item)| before.get(*id) != Some(*item)) {
+            conn.execute(insert, params![id, user_id, item.to_string()]).map_err(db_err)?;
+            if name == "playlists" {
+                conn.execute(
+                    "INSERT INTO playlist_tracks (playlist_id, position, track_id, track_json)
+                     SELECT ?1, key, value ->> 'id', value FROM json_each(?2, '$.tracks')",
+                    params![id, item.to_string()],
+                )
+                .map_err(db_err)?;
+            }
+        }
+    }
+    Ok(())
 }

@@ -29,6 +29,7 @@ import {
 import { api, probeServer, setAuthToken } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
+import { SyncCard } from '../components/SyncCard';
 import { downloadsSize, removeDownloads, useDownloadedTracks } from '../lib/downloads';
 import type { AdminOverview, AdminUser, AppView, SettingsTab } from '../types';
 
@@ -368,7 +369,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
 
   const navItems: { id: SettingsTab; label: string; icon: React.FC<{ size?: number; className?: string }>; section: 'settings' | 'admin' }[] = [
     { id: 'account', label: 'Account', icon: User, section: 'settings' },
-    { id: 'server', label: 'Server & Storage', icon: Server, section: 'settings' },
+    { id: 'server', label: isLocal ? 'Sync & Storage' : 'Server & Storage', icon: Server, section: 'settings' },
     ...(isAdmin
       ? [
           { id: 'admin-overview' as SettingsTab, label: 'Server Overview', icon: Activity, section: 'admin' as const },
@@ -629,24 +630,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
           {tab === 'server' && (
             <>
               {isLocal ? (
-                <section className="rounded-xl bg-[#161616] border border-white/[0.08] p-5">
-                  <div className="flex items-center gap-2.5 mb-2">
-                    <Server size={18} className="text-[#a7a7a7]" />
-                    <h2 className="text-[16px] font-semibold text-white">Playing without a server</h2>
-                  </div>
-                  <p className="text-[13px] text-[#a7a7a7] mb-4">
-                    Your playlists and likes are saved on this device only. Host your own Grom server
-                    to keep them in sync on all your devices. What you have here isn't copied to the
-                    server; it stays on this device.
-                  </p>
-                  <button
-                    onClick={disconnectServer}
-                    className="h-9 px-4 rounded-full bg-white/10 hover:bg-white/15 text-white text-[13px] font-medium transition-colors inline-flex items-center gap-2"
-                  >
-                    <Server size={14} />
-                    Connect to your server
-                  </button>
-                </section>
+                <SyncCard onUseServer={disconnectServer} />
               ) : (
                 <section className="rounded-xl bg-[#161616] border border-white/[0.08] p-5">
                   <div className="flex items-center justify-between gap-3 mb-4">

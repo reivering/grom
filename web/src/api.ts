@@ -76,6 +76,18 @@ export function setServerUrl(raw: string | null): string {
   return normalized;
 }
 
+export type SyncAction = { action: 'sync' | 'start' | 'stop' } | { action: 'join'; code: string };
+
+export interface SyncResult {
+  /** This version of the app can sync. */
+  available: boolean;
+  /** Typed on another device to sync with this one; null while this device doesn't sync. */
+  code: string | null;
+  /** This device got something new. */
+  changed?: boolean;
+  error?: string;
+}
+
 const LOCAL_MODE_KEY = 'grom_local_mode';
 
 /** Playing without a server. Every app has the backend built in; the web page doesn't. */
@@ -383,6 +395,10 @@ export const api = {
     request<void>(`/api/library/likes/${encodeURIComponent(id)}`, {
       method: 'DELETE',
     }),
+
+  /** The library in this app: keep it the same on the person's other devices. */
+  syncLibrary: (action: SyncAction) =>
+    request<SyncResult>('/api/library/sync', { method: 'POST', body: JSON.stringify(action) }),
 
   getPlaylist: (id: string) =>
     request<PlaylistDetail>(`/api/library/playlists/${encodeURIComponent(id)}`),

@@ -134,7 +134,7 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpe
               <span className="block text-[15px]">{isLocal ? 'Connect to your server' : 'Switch server'}</span>
               <span className="block text-[12px] text-[#a7a7a7] truncate">
                 {isLocal
-                  ? 'Sync playlists and likes on all your devices'
+                  ? 'Host Grom yourself'
                   : serverUrl
                     ? serverUrl.replace(/^https?:\/\//, '')
                     : 'Not connected'}

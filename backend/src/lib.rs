@@ -4,6 +4,7 @@ mod error;
 mod models;
 mod providers;
 mod routes;
+mod sync;
 
 use axum::{
     Router,
@@ -90,6 +91,7 @@ fn start_local(db_path: &str, before: Option<(SocketAddr, String)>) -> Result<Lo
         host: addr.ip().to_string(),
         port: addr.port(),
         static_dir: None,
+        sync_url: sync::server(),
         db_path: db_path.to_string(),
         ..Config::from_env()
     };
@@ -222,6 +224,7 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
         .route("/notes/{id}", delete(routes::notes::delete_note))
         // Library & SQLite persistence
         .route("/library", get(routes::library::get_library))
+        .route("/library/sync", post(sync::sync))
         .route("/library/settings", put(routes::library::update_settings))
         .route("/library/likes", post(routes::library::like_track))
         .route("/library/likes/bulk", post(routes::library::bulk_like_tracks))

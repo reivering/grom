@@ -25,3 +25,6 @@ web/tsconfig.tsbuildinfo
 *.db
 *.db-shm
 *.db-wal
+
+# Sync server
+sync/.wrangler/
