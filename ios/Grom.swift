@@ -1,0 +1,163 @@
+// Grom for iPhone: the web UI in a web view, behind the publik sign-in gate.
+import AVFoundation
+import SwiftUI
+import UniformTypeIdentifiers
+import WebKit
+
+@main struct GromApp: App {
+    @StateObject private var gate = GateModel()
+    init() { try? AVAudioSession.sharedInstance().setCategory(.playback) } // plays in the background and with the silent switch on
+
+    var body: some Scene {
+        WindowGroup {
+            ZStack {
+                Color.black.ignoresSafeArea()
+                if gate.signedIn { GromWebView().ignoresSafeArea(.keyboard) } else { GateView(gate: gate) }
+            }
+            .preferredColorScheme(.dark)
+            .task { await Publik.ensureSignedIn(gate); gate.signedIn = true }
+        }
+    }
+}
+
+// ---------- Sign in with publik ----------
+@MainActor final class GateModel: ObservableObject, PublikSignInUI {
+    @Published var signedIn = false
+    @Published var screen: Publik.Screen?
+    @Published var signInURL: URL?
+    private var pick: CheckedContinuation<String?, Never>?
+    private var signInEnd: CheckedContinuation<String, Never>?
+
+    func show(_ s: Publik.Screen) async -> String? {
+        await withCheckedContinuation { c in pick?.resume(returning: nil); screen = s; pick = c }
+    }
+    func press(_ action: String) { pick?.resume(returning: action); pick = nil }
+    func signIn(_ embedURL: URL) async -> String {
+        await withCheckedContinuation { c in signInEnd?.resume(returning: "closed"); signInEnd = c; signInURL = embedURL }
+    }
+    func endSignIn(_ result: String) { signInEnd?.resume(returning: result); signInEnd = nil; signInURL = nil }
+}
+
+struct GateView: View {
+    @ObservedObject var gate: GateModel
+    var body: some View {
+        VStack(spacing: 16) {
+            if let s = gate.screen {
+                Text(s.title).font(.title2.bold())
+                Text(s.body).foregroundStyle(.secondary)
+                if let note = s.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                ForEach(s.buttons, id: \.action) { b in
+                    Button(b.label) { gate.press(b.action) }
+                        .font(.headline).foregroundStyle(.black).padding(.horizontal, 28).padding(.vertical, 14).background(.white, in: Capsule())
+                }
+            } else {
+                ProgressView()
+            }
+        }
+        .multilineTextAlignment(.center).padding(32).frame(maxWidth: 480)
+        .fullScreenCover(isPresented: Binding(get: { gate.signInURL != nil }, set: { if !$0 { gate.endSignIn("closed") } })) {
+            NavigationStack {
+                if let url = gate.signInURL {
+                    SignInView(url: url, end: gate.endSignIn)
+                        .toolbar { ToolbarItem(placement: .cancellationAction) { Button("Close") { gate.endSignIn("closed") } } }
+                }
+            }
+        }
+    }
+}
+
+/// publik's sign-in page: nothing is kept after it closes, and it opens no other window or app.
+struct SignInView: UIViewRepresentable {
+    let url: URL
+    let end: (String) -> Void
+    func makeCoordinator() -> Coordinator { Coordinator(end: end) }
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.websiteDataStore = .nonPersistent()
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.navigationDelegate = context.coordinator
+        view.load(URLRequest(url: url))
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    @MainActor final class Coordinator: NSObject, WKNavigationDelegate {
+        let end: (String) -> Void
+        init(end: @escaping (String) -> Void) { self.end = end }
+        func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            ["https", "http", "about", "blob", "data"].contains(action.request.url?.scheme ?? "") ? .allow : .cancel
+        }
+        func webView(_ view: WKWebView, didFinish navigation: WKNavigation!) {
+            if let url = view.url?.absoluteString, url.hasPrefix("\(Publik.origin)/embed/done") { end("done") }
+        }
+    }
+}
+
+// ---------- Grom ----------
+struct GromWebView: UIViewRepresentable {
+    func makeCoordinator() -> Coordinator { Coordinator() }
+    func makeUIView(context: Context) -> WKWebView {
+        let config = WKWebViewConfiguration()
+        config.setURLSchemeHandler(context.coordinator, forURLScheme: "grom")
+        config.allowsInlineMediaPlayback = true
+        config.mediaTypesRequiringUserActionForPlayback = [] // the next song starts without a tap
+        // __TAURI__ is how the web UI knows it is in an app. maximum-scale stops the zoom when a text box gets focus.
+        config.userContentController.addUserScript(WKUserScript(source: """
+            window.__TAURI__ = {};
+            document.addEventListener('DOMContentLoaded', () => {
+              document.querySelector('meta[name=viewport]').content += ', maximum-scale=1';
+            });
+            """, injectionTime: .atDocumentStart, forMainFrameOnly: true))
+        let view = WKWebView(frame: .zero, configuration: config)
+        view.isOpaque = false
+        view.backgroundColor = .black
+        view.scrollView.bounces = false
+        view.scrollView.contentInsetAdjustmentBehavior = .never // SwiftUI already keeps it inside the safe area
+        view.navigationDelegate = context.coordinator
+        view.uiDelegate = context.coordinator
+        view.load(URLRequest(url: URL(string: "grom://localhost/index.html")!))
+        return view
+    }
+    func updateUIView(_ view: WKWebView, context: Context) {}
+
+    @MainActor final class Coordinator: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate {
+        private let www = Bundle.main.resourceURL!.appendingPathComponent("www").standardizedFileURL
+
+        func webView(_ view: WKWebView, start task: any WKURLSchemeTask) {
+            let url = task.request.url!
+            var file = www.appendingPathComponent(url.path).standardizedFileURL
+            if !file.path.hasPrefix(www.path + "/") || !FileManager.default.fileExists(atPath: file.path) { file = www.appendingPathComponent("index.html") }
+            guard let data = try? Data(contentsOf: file) else { return task.didFailWithError(URLError(.fileDoesNotExist)) }
+            let type = UTType(filenameExtension: file.pathExtension)?.preferredMIMEType ?? "application/octet-stream"
+            task.didReceive(HTTPURLResponse(url: url, statusCode: 200, httpVersion: nil, headerFields: ["Content-Type": type, "Content-Length": String(data.count)])!)
+            task.didReceive(data)
+            task.didFinish()
+        }
+        func webView(_ view: WKWebView, stop task: any WKURLSchemeTask) {}
+
+        // iOS ends the page's process when memory is short; without this the app comes back blank.
+        func webViewWebContentProcessDidTerminate(_ view: WKWebView) { view.reload() }
+
+        func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
+            guard let url = action.request.url, action.targetFrame?.isMainFrame == true, url.scheme != "grom" else { return .allow }
+            openOutside(url)
+            return .cancel
+        }
+        func webView(_ view: WKWebView, createWebViewWith config: WKWebViewConfiguration, for action: WKNavigationAction, windowFeatures: WKWindowFeatures) -> WKWebView? {
+            if let url = action.request.url { openOutside(url) }
+            return nil
+        }
+        private func openOutside(_ url: URL) {
+            if ["https", "http"].contains(url.scheme) { UIApplication.shared.open(url) }
+        }
+
+        // Without this, window.confirm() always answers no and nothing can be deleted.
+        func webView(_ view: WKWebView, runJavaScriptConfirmPanelWithMessage message: String, initiatedByFrame frame: WKFrameInfo, completionHandler: @escaping @MainActor (Bool) -> Void) {
+            guard let root = view.window?.rootViewController else { return completionHandler(false) }
+            let alert = UIAlertController(title: nil, message: message, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Cancel", style: .cancel) { _ in completionHandler(false) })
+            alert.addAction(UIAlertAction(title: "OK", style: .default) { _ in completionHandler(true) })
+            root.present(alert, animated: true)
+        }
+    }
+}

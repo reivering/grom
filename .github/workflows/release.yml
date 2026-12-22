@@ -199,9 +199,34 @@ jobs:
           name: grom-android
           path: dist-release/grom-android.apk
 
+  build-ios:
+    name: Build iPhone app
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      - name: Build web frontend
+        working-directory: web
+        run: |
+          bun install
+          bun run build
+
+      - name: Build unsigned IPA
+        run: |
+          ./ios/build-ipa.sh
+          mkdir -p dist-release
+          cp ios/Grom.ipa dist-release/grom-ios.ipa
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: grom-ios
+          path: dist-release/grom-ios.ipa
+
   release:
     name: Publish GitHub Release
-    needs: [build-linux, build-windows, build-macos, build-android]
+    needs: [build-linux, build-windows, build-macos, build-android, build-ios]
     if: startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-latest
     steps:
