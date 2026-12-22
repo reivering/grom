@@ -173,7 +173,7 @@ Download the latest binaries from [GitHub Releases](https://github.com/reivering
 - **Linux:** `grom-desktop-linux-x86_64.tar.gz`
 - **Android:** `grom-android.apk`
 
-On first launch (Jellyfin-style):
+On first launch, choose **Use your own server**, then (Jellyfin-style):
 1. **01 Server:** Enter your server address (e.g., `http://192.168.0.15:3002`, `http://100.x.x.x:3002`, or `https://music.example.com`) and click **Connect**. Grom checks `/api/health` and saves recent servers for quick switching.
 2. **02 Account:** On a new server, create the admin account (Name, Email, Password). After that there is no sign-up: the admin adds each person from the profile menu (**Manage users**), where they can also reset passwords and delete accounts. Everyone else signs in with the account the admin gave them. Each user gets their own private Liked Songs, playlists, play history, and taste/discovery profile.
 3. **03 Import:** Paste Spotify or YouTube Music playlist links, or upload Exportify `.csv` files (`Liked_Songs.csv`, playlists).

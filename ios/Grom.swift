@@ -1,4 +1,4 @@
-// Grom for iPhone: the web UI in a web view, behind the publik sign-in gate.
+// Grom for iPhone: the web UI in a web view, and the publik sign-in when the person picks it.
 import AVFoundation
 import SwiftUI
 import UniformTypeIdentifiers
@@ -7,7 +7,7 @@ import WebKit
 /// The built-in backend (backend/src/lib.rs): JSON with its address, or an error text.
 @_silgen_name("grom_local_backend") private func gromLocalBackend(_ dbPath: UnsafePointer<CChar>) -> UnsafePointer<CChar>
 
-/// "Just play music": the backend runs inside the app, so no server is needed.
+/// Playing with a publik account: the backend runs inside the app, so no server is needed.
 enum LocalBackend {
     private static let queue = DispatchQueue(label: "lol.cyril.grom.backend")
     private static var used = false // only on `queue`
@@ -29,10 +29,11 @@ enum LocalBackend {
         WindowGroup {
             ZStack {
                 Color.black.ignoresSafeArea()
-                if gate.signedIn { GromWebView().ignoresSafeArea(.keyboard) } else { GateView(gate: gate) }
+                GromWebView(gate: gate).ignoresSafeArea(.keyboard)
+                if gate.isOpen { Color.black.ignoresSafeArea(); GateView(gate: gate) }
             }
             .preferredColorScheme(.dark)
-            .task { await Publik.ensureSignedIn(gate); gate.signedIn = true }
+            .task { if ProcessInfo.processInfo.environment["PUBLIK_SELF_TEST"] != nil { print(await Publik.selfTest()); exit(0) } }
             .onChange(of: phase) { if $0 == .active { LocalBackend.resume() } }
         }
     }
@@ -40,14 +41,27 @@ enum LocalBackend {
 
 // ---------- Sign in with publik ----------
 @MainActor final class GateModel: ObservableObject, PublikSignInUI {
-    @Published var signedIn = false
+    @Published var isOpen = false
     @Published var screen: Publik.Screen?
     @Published var signInURL: URL?
+    private var run: Task<Void, Never>?
+    private var opened = false // the sign-in page has been shown
     private var pick: CheckedContinuation<String?, Never>?
     private var signInEnd: CheckedContinuation<String, Never>?
 
+    /// `done` runs when the person is signed in or went back.
+    func open(_ done: @escaping @MainActor () -> Void) {
+        guard run == nil else { return }
+        (isOpen, opened) = (true, false)
+        run = Task { await Publik.ensureSignedIn(self); run = nil; isOpen = false; screen = nil; done() }
+    }
+    func back() { run?.cancel(); press("back") }
+
     func show(_ s: Publik.Screen) async -> String? {
-        await withCheckedContinuation { c in pick?.resume(returning: nil); screen = s; pick = c }
+        if Task.isCancelled { return nil }
+        // The person has just pressed Sign in with publik on Grom's own screen: do not ask twice.
+        if s.id == "sign_in", !opened { opened = true; return "sign_in" }
+        return await withCheckedContinuation { c in pick?.resume(returning: nil); screen = s; pick = c }
     }
     func press(_ action: String) { pick?.resume(returning: action); pick = nil }
     func signIn(_ embedURL: URL) async -> String {
@@ -71,6 +85,7 @@ struct GateView: View {
             } else {
                 ProgressView()
             }
+            Button("Back") { gate.back() }.foregroundStyle(.secondary).padding(.top, 4)
         }
         .multilineTextAlignment(.center).padding(32).frame(maxWidth: 480)
         .fullScreenCover(isPresented: Binding(get: { gate.signInURL != nil }, set: { if !$0 { gate.endSignIn("closed") } })) {
@@ -113,7 +128,9 @@ struct SignInView: UIViewRepresentable {
 
 // ---------- Grom ----------
 struct GromWebView: UIViewRepresentable {
-    func makeCoordinator() -> Coordinator { Coordinator() }
+    static let home = URLRequest(url: URL(string: "grom://localhost/index.html")!)
+    let gate: GateModel
+    func makeCoordinator() -> Coordinator { Coordinator(gate: gate) }
     func makeUIView(context: Context) -> WKWebView {
         let config = WKWebViewConfiguration()
         config.setURLSchemeHandler(context.coordinator, forURLScheme: "grom")
@@ -133,18 +150,26 @@ struct GromWebView: UIViewRepresentable {
         view.scrollView.contentInsetAdjustmentBehavior = .never // SwiftUI already keeps it inside the safe area
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
-        view.load(URLRequest(url: URL(string: "grom://localhost/index.html")!))
+        view.load(Self.home)
         return view
     }
     func updateUIView(_ view: WKWebView, context: Context) {}
 
     @MainActor final class Coordinator: NSObject, WKURLSchemeHandler, WKNavigationDelegate, WKUIDelegate {
+        private let gate: GateModel
+        init(gate: GateModel) { self.gate = gate }
         private var tasks: Set<ObjectIdentifier> = [] // answers still owed to the page
         private let www = Bundle.main.resourceURL!.appendingPathComponent("www").standardizedFileURL
 
         func webView(_ view: WKWebView, start task: any WKURLSchemeTask) {
             let url = task.request.url!
+            if url.path == "/__local", !Publik.signedIn {
+                task.didReceive(HTTPURLResponse(url: url, statusCode: 401, httpVersion: nil, headerFields: ["Content-Type": "text/plain", "Cache-Control": "no-store"])!)
+                task.didReceive(Data("Sign in with publik first".utf8))
+                return task.didFinish()
+            }
             if url.path == "/__local" {
+                Publik.startTelemetry()
                 tasks.insert(ObjectIdentifier(task))
                 LocalBackend.start { answer in
                     DispatchQueue.main.async {
@@ -171,7 +196,12 @@ struct GromWebView: UIViewRepresentable {
         func webViewWebContentProcessDidTerminate(_ view: WKWebView) { view.reload() }
 
         func webView(_ view: WKWebView, decidePolicyFor action: WKNavigationAction) async -> WKNavigationActionPolicy {
-            guard let url = action.request.url, action.targetFrame?.isMainFrame == true, url.scheme != "grom" else { return .allow }
+            guard let url = action.request.url, action.targetFrame?.isMainFrame == true else { return .allow }
+            if url.scheme == "grom" {
+                guard url.path == "/__publik" else { return .allow }
+                gate.open { view.load(GromWebView.home) }
+                return .cancel
+            }
             openOutside(url)
             return .cancel
         }

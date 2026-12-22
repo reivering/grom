@@ -10,6 +10,7 @@ use tokio::sync::RwLock;
 use crate::error::AppError;
 
 pub const VISIONOS_USER_AGENT: &str = "Mozilla/5.0 (Macintosh; Intel Mac OS X 15_7_3) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.0 Safari/605.1.15";
+const WEB_USER_AGENT: &str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
 #[derive(Clone, Debug)]
 pub struct AudioVariant {
@@ -57,14 +58,42 @@ struct CachedVisitor {
 pub struct InnerTubeClient {
     http: Client,
     visitor: Arc<RwLock<Option<CachedVisitor>>>,
+    searches_paused_until: Arc<RwLock<Option<Instant>>>,
 }
+
+/// How long to leave YouTube alone after it refuses a search; asking on keeps the block going.
+const SEARCH_PAUSE: Duration = Duration::from_secs(2 * 60);
 
 impl InnerTubeClient {
     pub fn new(http: Client) -> Self {
         Self {
             http,
             visitor: Arc::new(RwLock::new(None)),
+            searches_paused_until: Arc::new(RwLock::new(None)),
         }
+    }
+
+    /// One YouTube search. After too many, YouTube refuses them for a while (403 or 429).
+    async fn search(&self, url: &str, user_agent: &str, payload: &Value) -> Result<Value, AppError> {
+        // Short: the player shows it under the song title.
+        let refused = || AppError::TooManyRequests("YouTube is busy. Try again soon".into());
+        if self.searches_paused_until.read().await.is_some_and(|t| t > Instant::now()) {
+            return Err(refused());
+        }
+        let resp = self
+            .http
+            .post(url)
+            .header("Content-Type", "application/json")
+            .header("User-Agent", user_agent)
+            .json(payload)
+            .send()
+            .await?;
+        if matches!(resp.status().as_u16(), 403 | 429) {
+            tracing::warn!(status = %resp.status(), "YouTube refused a search; pausing searches");
+            *self.searches_paused_until.write().await = Some(Instant::now() + SEARCH_PAUSE);
+            return Err(refused());
+        }
+        Ok(resp.json().await?)
     }
 
     /// Drop the current YouTube session so the next lookup starts a fresh one. Some
@@ -185,15 +214,8 @@ impl InnerTubeClient {
             "query": query
         });
 
-        let resp: Value = self
-            .http
-            .post("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("Content-Type", "application/json")
-            .header("User-Agent", VISIONOS_USER_AGENT)
-            .json(&payload)
-            .send()
-            .await?
-            .json()
+        let resp = self
+            .search("https://www.youtube.com/youtubei/v1/search?prettyPrint=false", VISIONOS_USER_AGENT, &payload)
             .await?;
 
         let mut candidates = Vec::new();
@@ -229,18 +251,8 @@ impl InnerTubeClient {
             "params": "EgWKAQIIAWoKEAkQBRAKEAMQBA%3D%3D"
         });
 
-        let resp: Value = self
-            .http
-            .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("Content-Type", "application/json")
-            .header(
-                "User-Agent",
-                "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-            )
-            .json(&payload)
-            .send()
-            .await?
-            .json()
+        let resp = self
+            .search("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", WEB_USER_AGENT, &payload)
             .await?;
 
         let mut candidates = Vec::new();
@@ -270,14 +282,8 @@ impl InnerTubeClient {
             "query": query
         });
 
-        let resp2: Value = self
-            .http
-            .post("https://music.youtube.com/youtubei/v1/search?prettyPrint=false")
-            .header("Content-Type", "application/json")
-            .json(&fallback_payload)
-            .send()
-            .await?
-            .json()
+        let resp2 = self
+            .search("https://music.youtube.com/youtubei/v1/search?prettyPrint=false", WEB_USER_AGENT, &fallback_payload)
             .await?;
 
         candidates.clear();
@@ -811,4 +817,31 @@ fn pick_best_candidate<'a>(
         .filter(|(_, score)| *score >= 120)
         .max_by_key(|(_, score)| *score)
         .map(|(cand, _)| cand)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::{Read, Write};
+
+    #[tokio::test]
+    async fn a_refused_search_is_not_asked_again() {
+        let youtube = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/search", youtube.local_addr().unwrap());
+        let asked = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+        let count = asked.clone();
+        std::thread::spawn(move || {
+            for mut conn in youtube.incoming().flatten() {
+                count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                let _ = conn.read(&mut [0; 2048]);
+                let _ = conn.write_all(b"HTTP/1.1 403 Forbidden\r\ncontent-length: 5\r\nconnection: close\r\n\r\nSorry");
+            }
+        });
+        let client = InnerTubeClient::new(Client::new());
+        for _ in 0..3 {
+            let answer = client.search(&url, WEB_USER_AGENT, &json!({})).await;
+            assert!(matches!(answer, Err(AppError::TooManyRequests(_))));
+        }
+        assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
 }

@@ -52,6 +52,12 @@ final class Publik {
         }
     }
 
+    /** This phone has signed in before. Reads no network, so Grom opens at once, also offline. */
+    static boolean signedIn(Context c) {
+        JSONObject saved = load(c);
+        return saved != null && saved.optBoolean("claimed");
+    }
+
     /** Returns once the person is signed in. Runs off the main thread. */
     static void ensureSignedIn(Context c, GateUI ui) throws InterruptedException {
         String note = null;

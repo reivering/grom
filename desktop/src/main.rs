@@ -50,8 +50,12 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
     }
 }
 
-/// "Just play music": the backend runs inside the app, so no server is needed.
+/// Playing with a publik account: the backend runs inside the app, so no server is needed.
 fn start_local(library_db: &std::path::Path) -> Response<Cow<'static, [u8]>> {
+    if !publik::signed_in() {
+        return Response::builder().status(401).body(Cow::Borrowed(b"Sign in with publik first".as_slice())).expect("valid 401");
+    }
+    publik::start_telemetry();
     let (status, body) = match grom_backend::local_backend(&library_db.to_string_lossy()) {
         Ok(json) => (200, json),
         Err(e) => (500, e),
@@ -74,6 +78,10 @@ fn open_in_browser(url: &str) {
 }
 
 fn main() {
+    if std::env::var_os("PUBLIK_SELF_TEST").is_some() {
+        println!("{}", publik::self_test());
+        return;
+    }
     // WebKitGTK's DMA-BUF renderer leaves old pixels on screen on this setup (Hyprland, Intel
     // + DisplayLink): the closed lyrics header over the sidebar, the last song in the player bar.
     // It only felt laggy while the lyrics view had a 95px CSS blur, which is gone now.
@@ -83,14 +91,10 @@ fn main() {
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
     let event_loop = EventLoopBuilder::<gate::View>::with_user_event().build();
-    // Sign in with publik runs before Grom's own screens: the gate thread draws in the webview,
-    // then loads the app. PUBLIK_SELF_TEST makes it print one line and exit.
+    // The page asks for Sign in with publik by opening /__publik; the gate thread draws it in the webview.
     let (gate_tx, gate_rx) = std::sync::mpsc::channel::<String>();
     let proxy = event_loop.create_proxy();
-    std::thread::spawn(move || {
-        publik::ensure_signed_in(&mut gate::WindowGate { proxy: proxy.clone(), rx: gate_rx });
-        let _ = proxy.send_event(gate::View::Url("grom://localhost/index.html".into()));
-    });
+    std::thread::spawn(move || gate::WindowGate { proxy, rx: gate_rx, opened: false }.run());
 
     let window = WindowBuilder::new()
         .with_title("Grom")
@@ -117,22 +121,28 @@ fn main() {
     let init_script = match &disk_base {
         Some(base) => format!("window.__TAURI__ = {{ gromDesktop: true }}; window.__GROM_DL_BASE__ = {base:?};"),
         None => "window.__TAURI__ = { gromDesktop: true };".to_string(),
-    };
+    } + gate::CLOSE_BUTTON;
     let mut web_context = WebContext::new(Some(data_dir));
 
     let builder = WebViewBuilder::with_web_context(&mut web_context)
         .with_background_color((0, 0, 0, 255))
         .with_initialization_script(&init_script)
-        .with_custom_protocol("grom".into(), move |_id, req| {
+        .with_custom_protocol("grom".into(), {
+          let tx = gate_tx.clone();
+          move |_id, req| {
             if req.uri().path().starts_with(downloads::PREFIX) {
                 downloads::handle(&downloads_dir, &req)
             } else if req.uri().path() == "/__local" {
                 start_local(&library_db)
+            } else if req.uri().path() == "/__publik" {
+                let _ = tx.send(gate::START.into());
+                Response::builder().header(CONTENT_TYPE, "text/html").body(Cow::Borrowed(b"<body style=background:#000>".as_slice())).expect("valid response")
             } else {
                 serve_asset(req.uri().path())
             }
+          }
         })
-        .with_html("<body style=background:#000>")
+        .with_url(gate::HOME)
         .with_ipc_handler({
             let tx = gate_tx.clone();
             move |req| { let _ = tx.send(req.into_body()); }

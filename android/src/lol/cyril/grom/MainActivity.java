@@ -44,7 +44,7 @@ public class MainActivity extends Activity {
     private static final String APP_HOST = "appassets.androidplatform.net";
     private static final int FILE_CHOOSER_REQUEST = 4201;
     private WebView webView;
-    private PublikGate gate; // null once signed in
+    private PublikGate gate; // null unless the sign-in is open
 
     static { System.loadLibrary("grom_backend"); }
     /** Starts the built-in backend (backend/src/lib.rs). JSON with its address, or an error text. */
@@ -158,6 +158,10 @@ public class MainActivity extends Activity {
                 Uri uri = request.getUrl();
                 if (APP_HOST.equals(uri.getHost())) {
                     if ("/__local".equals(uri.getPath())) return serveLocalBackend();
+                    if ("/__publik".equals(uri.getPath())) {
+                        runOnUiThread(() -> openGate(root));
+                        return text(200, "OK", "text/html", "<body style=background:#000>");
+                    }
                     return serveAsset(uri.getPath());
                 }
                 return super.shouldInterceptRequest(view, request);
@@ -175,16 +179,7 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
         setContentView(root);
-        gate = new PublikGate(this, () -> {
-            root.removeView(gate);
-            gate = null;
-            Publik.startTelemetry(this);
-            webView.loadUrl("https://" + APP_HOST + "/index.html");
-        });
-        root.addView(gate, new FrameLayout.LayoutParams(
-                FrameLayout.LayoutParams.MATCH_PARENT,
-                FrameLayout.LayoutParams.MATCH_PARENT
-        ));
+        webView.loadUrl("https://" + APP_HOST + "/index.html");
 
         // Android 13+ (and always with targetSdk 36) routes back through
         // OnBackInvokedDispatcher; onBackPressed is no longer called there.
@@ -195,6 +190,20 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** Sign in with publik, picked on Grom's first screen. Grom opens again after it, signed in or not. */
+    private void openGate(FrameLayout root) {
+        if (gate != null || isDestroyed()) return;
+        gate = new PublikGate(this, () -> {
+            root.removeView(gate);
+            gate = null;
+            webView.loadUrl("https://" + APP_HOST + "/index.html");
+        });
+        root.addView(gate, new FrameLayout.LayoutParams(
+                FrameLayout.LayoutParams.MATCH_PARENT,
+                FrameLayout.LayoutParams.MATCH_PARENT
+        ));
+    }
+
     /** Ask the web app to close the top layer / go back a page. Only exit when
      * it's already at the root AND back is pressed twice within 2 seconds. */
     private void handleBack() {
@@ -202,7 +211,10 @@ public class MainActivity extends Activity {
             finish();
             return;
         }
-        if (gate != null && gate.closeSignIn()) return;
+        if (gate != null) {
+            gate.back();
+            return;
+        }
         webView.evaluateJavascript(
                 "(function(){try{return window.__gromBack?!!window.__gromBack():false}catch(e){return false}})()",
                 result -> {
@@ -246,15 +258,20 @@ public class MainActivity extends Activity {
         super.onActivityResult(requestCode, resultCode, data);
     }
 
-    /** "Just play music": the backend runs inside the app, so no server is needed. */
+    /** Playing with a publik account: the backend runs inside the app, so no server is needed. */
     private WebResourceResponse serveLocalBackend() {
+        if (!Publik.signedIn(this)) return text(401, "Unauthorized", "text/plain", "Sign in with publik first");
+        runOnUiThread(() -> Publik.startTelemetry(this));
         String answer = localBackend(new java.io.File(getFilesDir(), "library.db").getPath());
         boolean ok = answer.startsWith("{");
+        return ok ? text(200, "OK", "application/json", answer) : text(500, "Error", "text/plain", answer);
+    }
+
+    private static WebResourceResponse text(int status, String reason, String mime, String body) {
         Map<String, String> headers = new HashMap<>();
         headers.put("Cache-Control", "no-store");
-        return new WebResourceResponse(ok ? "application/json" : "text/plain", "UTF-8",
-                ok ? 200 : 500, ok ? "OK" : "Error", headers,
-                new java.io.ByteArrayInputStream(answer.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
+        return new WebResourceResponse(mime, "UTF-8", status, reason, headers,
+                new java.io.ByteArrayInputStream(body.getBytes(java.nio.charset.StandardCharsets.UTF_8)));
     }
 
     private WebResourceResponse serveAsset(String path) {

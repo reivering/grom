@@ -221,7 +221,21 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
         .then((res) => {
           setCodecLabel(formatCodecBadge(res.content_type));
         })
-        .catch(() => {});
+        .catch((err) => {
+          // 429: YouTube refuses lookups for now, so retrying the stream can't help. Say so instead.
+          if (stale() || err?.status !== 429) return;
+          loadIdRef.current += 1; // this attempt is over: its own retries stop too
+          if (recoveryRef.current.timer) clearTimeout(recoveryRef.current.timer);
+          recoverRef.current = () => loadAndPlay(track); // tapping play asks again
+          wantPlayRef.current = false;
+          hlsRef.current?.destroy();
+          hlsRef.current = null;
+          audio.pause();
+          audio.removeAttribute('src');
+          setIsBuffering(false);
+          setIsPlaying(false);
+          setError(err.message);
+        });
 
       const loadId = ++loadIdRef.current;
       const rec = recoveryRef.current;

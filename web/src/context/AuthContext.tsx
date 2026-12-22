@@ -101,7 +101,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, [refreshAuth]);
 
   const playLocally = useCallback(async () => {
-    await startLocalMode();
+    await startLocalMode(true);
     await refreshAuth();
   }, [refreshAuth]);
 

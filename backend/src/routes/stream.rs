@@ -249,6 +249,15 @@ async fn prepare(
     drop(permit);
 }
 
+const MAX_NEW_SONGS: usize = 6;
+
+/// Its YouTube video is known, so preparing it takes no search.
+fn is_matched(state: &AppState, params: &StreamParams) -> bool {
+    let artist = params.artist.as_deref().unwrap_or("");
+    params.youtube_id.as_ref().is_some_and(|y| !y.is_empty())
+        || matches!(state.db.get_track_match(&match_key(artist, &params.title)), Ok(Some(_)))
+}
+
 #[derive(Deserialize)]
 pub struct WarmRequest {
     pub tracks: Vec<StreamParams>,
@@ -257,6 +266,8 @@ pub struct WarmRequest {
 /// Prepare a batch of tracks in the background (e.g. the ones visible on screen) so
 /// tapping any of them starts instantly. Returns immediately. A newer batch replaces
 /// whatever an older one still had waiting, so the songs on screen now go first.
+/// Only the first few songs never matched before are prepared: each needs a YouTube search,
+/// and YouTube refuses all searches for a while after too many (seen after about 100).
 pub async fn warm(
     State(state): State<AppState>,
     Json(req): Json<WarmRequest>,
@@ -268,7 +279,14 @@ pub async fn warm(
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(6)))
         .clone();
     let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let mut new_songs = 0;
     for params in req.tracks.into_iter().take(60) {
+        if !is_matched(&state, &params) {
+            new_songs += 1;
+            if new_songs > MAX_NEW_SONGS {
+                continue;
+            }
+        }
         let state = state.clone();
         let limit = limit.clone();
         tokio::spawn(async move {

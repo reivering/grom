@@ -225,13 +225,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
 
         {step === 'start' ? (
           <div>
-            <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
-              Start listening
+            <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-6">
+              How do you want to listen?
             </h1>
-            <p className="text-[13px] text-[#a3a3a3] mb-6">
-              Search, play, download and make playlists. No server or Grom account needed. Your
-              library is saved on this device.
-            </p>
 
             <button
               type="button"
@@ -245,10 +241,14 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
               ) : (
                 <>
                   <Play size={15} fill="currentColor" />
-                  <span>Just play music</span>
+                  <span>Sign in with publik</span>
                 </>
               )}
             </button>
+            <p className="text-[13px] text-[#a3a3a3] mt-3">
+              Search, play, download and make playlists right away. Your library is saved on this
+              device.
+            </p>
 
             {serverError && (
               <div className="mt-4 text-[12px] text-red-400 border border-red-500/30 bg-red-500/10 rounded-md px-3 py-2">
@@ -256,35 +256,30 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
               </div>
             )}
 
-            <div className="mt-8 pt-6 border-t border-white/[0.1]">
-              <h2 className="text-[15px] font-semibold mb-1.5">Listen on more than one device?</h2>
-              <p className="text-[13px] text-[#a3a3a3] mb-4">
-                Host your own Grom server to keep your playlists and likes in sync on your phone and
-                computers.
-              </p>
-              <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
-                <button
-                  type="button"
-                  disabled={connecting}
-                  onClick={() => {
-                    setServerError(null);
-                    setStep('server');
-                  }}
-                  className="px-4 py-2 rounded-full border border-white/25 text-[13px] font-medium flex items-center gap-2 hover:border-white/60 disabled:opacity-50 transition-colors"
-                >
-                  <Server size={14} />
-                  <span>Connect to your server</span>
-                </button>
-                <a
-                  href={SETUP_GUIDE_URL}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="text-[13px] text-[#a3a3a3] underline underline-offset-4 hover:text-white transition-colors"
-                >
-                  How to set one up
-                </a>
-              </div>
-            </div>
+            <button
+              type="button"
+              disabled={connecting}
+              onClick={() => {
+                setServerError(null);
+                setStep('server');
+              }}
+              className="mt-8 w-full border border-white/25 font-semibold text-[14px] py-2.5 rounded-full flex items-center justify-center gap-2 hover:border-white/60 disabled:opacity-50 transition-colors"
+            >
+              <Server size={15} />
+              <span>Use your own server</span>
+            </button>
+            <p className="text-[13px] text-[#a3a3a3] mt-3">
+              Host Grom yourself to keep playlists and likes in sync on all your devices. No publik
+              account needed.{' '}
+              <a
+                href={SETUP_GUIDE_URL}
+                target="_blank"
+                rel="noreferrer"
+                className="underline underline-offset-4 hover:text-white transition-colors"
+              >
+                How to set one up
+              </a>
+            </p>
           </div>
         ) : step === 'server' ? (
           <div>

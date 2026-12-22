@@ -5,6 +5,8 @@ import type { Track } from '../types';
 
 // Tracks we've already asked the server to resolve recently (server caches the result).
 const warmed = new Map<string, number>();
+// The same for batches. Apart, because the server skips some songs of a batch: pointing at one still prepares it.
+const batched = new Map<string, number>();
 const WARM_TTL_MS = 20 * 60 * 1000;
 
 /**
@@ -33,13 +35,13 @@ export function prewarmMany(tracks: Track[]): void {
   const now = Date.now();
   const todo = tracks.filter((t) => {
     if (!t || isDeviceTrack(t) || isDownloaded(t.id)) return false;
-    const last = warmed.get(t.id);
+    const last = batched.get(t.id);
     return !last || now - last >= WARM_TTL_MS;
   });
   if (todo.length === 0) return;
-  for (const t of todo) warmed.set(t.id, now);
+  for (const t of todo) batched.set(t.id, now);
   api.warm(todo.slice(0, 60)).catch(() => {
-    for (const t of todo) warmed.delete(t.id);
+    for (const t of todo) batched.delete(t.id);
   });
 }
 
@@ -53,6 +55,7 @@ export function observeVisibleTracks(
 ): () => void {
   const visible = new Set<number>();
   let timer: ReturnType<typeof setTimeout> | undefined;
+  let first = true; // the first screenful isn't scrolling: prepare it at once
   const flush = () => {
     const tracks = getTracks();
     prewarmMany([...visible].sort((a, b) => a - b).map((i) => tracks[i]).filter(Boolean));
@@ -65,7 +68,8 @@ export function observeVisibleTracks(
         else visible.delete(idx);
       }
       clearTimeout(timer);
-      timer = setTimeout(flush, 350);
+      timer = setTimeout(flush, first ? 0 : 350);
+      first = false;
     },
     { rootMargin: '200px 0px' }
   );

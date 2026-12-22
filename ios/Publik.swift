@@ -1,5 +1,5 @@
 // Publik.swift — Sign in with publik, usage counting, and publik API as one provider option.
-// At launch, before any window of your own: `let gate = await Publik.ensureSignedIn(ui)`. It
+// Grom runs `await Publik.ensureSignedIn(ui)` when the person picks publik on its first screen. It
 //   1. loads or provisions this computer's publik key (POST /api/v1/installs);
 //   2. shows Sign in with publik until GET /api/v1/wallet says "claimed" (no other way past it).
 //      The sign-in runs inside the app (PublikSignInUI.signIn: a web view in a sheet); no browser opens;
@@ -7,6 +7,7 @@
 //   4. starts usage counting: app_opened now, active_session every 30 minutes (POST /api/v1/telemetry).
 // iPhone changes from publik.swift.md: os "ios", "Tap", no plan page or terminal UI, and an install that has
 // signed in once still opens offline (as in publik.rn.md), so downloaded music plays without internet.
+// Cancelling the task of ensureSignedIn is the way back out of it.
 import Foundation
 
 /// show(): draw the screen and return the button pressed. When the task is cancelled (the gate saw the sign-in), close it and return nil.
@@ -162,12 +163,14 @@ enum Publik {
         }
     }
 
-    /// The gate (see the top of the file). Returns once the person is signed in.
+    /// This iPhone has signed in before. Reads no network, so Grom opens at once, also offline.
+    static var signedIn: Bool { readCredential()?.claimed == true }
+
+    /// The gate (see the top of the file). Returns once the person is signed in, or the task is cancelled.
     static func ensureSignedIn(_ ui: PublikGateUI) async {
-        if ProcessInfo.processInfo.environment["PUBLIK_SELF_TEST"] != nil { print(await selfTest()); exit(0) }
         var signNote: String?, signPoll = true
         let signedIn: @Sendable (Wallet) -> Bool = { $0.claimed }
-        while true {
+        while !Task.isCancelled {
             let envKey = ProcessInfo.processInfo.environment["PUBLIK_API_KEY"].flatMap { $0.isEmpty ? nil : $0 }
             let c: Credential, status: Int, wallet: Wallet?, message: String?
             do {
@@ -201,7 +204,7 @@ enum Publik {
         }
     }
 
-    /// Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes ensureSignedIn() print this line and exit.
+    /// Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes GromApp print this line and exit.
     static func selfTest() async -> String {
         do {
             let (status, w, message) = try await readWallet(try await provision().key)

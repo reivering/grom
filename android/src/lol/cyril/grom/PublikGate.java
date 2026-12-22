@@ -19,36 +19,48 @@ import android.widget.TextView;
 
 import java.util.concurrent.CountDownLatch;
 
-/** The publik sign-in screens, on top of Grom until the person is signed in. */
+/** The publik sign-in screens, on top of Grom from picking publik until the person is signed in or goes back. */
 @SuppressLint("ViewConstructor")
 final class PublikGate extends FrameLayout implements Publik.GateUI {
     private final Thread thread;
     private volatile CountDownLatch answer = new CountDownLatch(0);
+    private final Runnable onDone;
     private WebView signIn;
+    private boolean cancelled; // main thread only
+    private boolean opened; // gate thread only: the sign-in page has been shown
 
-    /** onPassed runs on the main thread. */
-    PublikGate(Activity activity, Runnable onPassed) {
+    /** onDone runs on the main thread, signed in or not. */
+    PublikGate(Activity activity, Runnable onDone) {
         super(activity);
+        this.onDone = onDone;
         setBackgroundColor(Color.BLACK);
         setClickable(true); // touches do not reach the web view below
         showProgress();
         thread = new Thread(() -> {
             try {
                 Publik.ensureSignedIn(activity.getApplicationContext(), this);
-                activity.runOnUiThread(() -> { if (!activity.isDestroyed()) onPassed.run(); });
+                activity.runOnUiThread(() -> { if (!cancelled) onDone.run(); });
             } catch (InterruptedException ignored) {
-                // the activity is gone
+                // the activity is gone, or the person went back
             }
         });
         thread.start();
     }
 
     void cancel() {
+        cancelled = true;
         thread.interrupt();
         closeSignIn();
     }
 
-    /** Back closes the sign-in page. False when it is not open. */
+    /** Back closes the sign-in page, then the gate. */
+    void back() {
+        if (closeSignIn()) return;
+        cancel();
+        onDone.run();
+    }
+
+    /** False when the sign-in page is not open. */
     boolean closeSignIn() {
         if (signIn == null) return false;
         signIn.destroy();
@@ -63,6 +75,11 @@ final class PublikGate extends FrameLayout implements Publik.GateUI {
 
     @Override
     public void show(String body, String note, String button) throws InterruptedException {
+        // The person has just pressed Sign in with publik on Grom's own screen: do not ask twice.
+        if (!opened && button.equals("Sign in with publik")) {
+            opened = true;
+            return;
+        }
         waitFor(() -> {
             LinearLayout card = column();
             card.setPadding(dp(32), dp(32), dp(32), dp(32));
@@ -87,6 +104,12 @@ final class PublikGate extends FrameLayout implements Publik.GateUI {
             LinearLayout.LayoutParams p = new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT);
             p.topMargin = dp(20);
             card.addView(b, p);
+            Button back = new Button(getContext(), null, android.R.attr.borderlessButtonStyle);
+            back.setText("Back");
+            back.setAllCaps(false);
+            back.setTextColor(0xFFAAAAAA);
+            back.setOnClickListener(v -> back());
+            card.addView(back, new LinearLayout.LayoutParams(LayoutParams.WRAP_CONTENT, LayoutParams.WRAP_CONTENT));
             setContent(card);
         });
     }

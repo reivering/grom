@@ -87,9 +87,16 @@ export function isLocalMode(): boolean {
   }
 }
 
-/** Start the built-in backend and point the app at it. Its port and token change on every launch. */
-export async function startLocalMode(): Promise<void> {
+/** Start the built-in backend and point the app at it. Its port and token change on every launch.
+ * It needs a publik account: with `signIn`, someone who has none yet gets the app's own sign-in
+ * screens (/__publik), which open Grom again when they are done or go back. */
+export async function startLocalMode(signIn = false): Promise<void> {
   const res = await fetch('/__local');
+  if (res.status === 401 && signIn) {
+    localStorage.setItem(LOCAL_MODE_KEY, '1');
+    window.location.href = '/__publik';
+    return new Promise(() => {}); // this page is going away
+  }
   if (!res.ok) throw new Error(`Could not open the library on this device: ${await res.text()}`);
   const { url, token } = (await res.json()) as { url: string; token: string };
   localStorage.setItem(LOCAL_MODE_KEY, '1');

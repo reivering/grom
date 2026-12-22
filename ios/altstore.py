@@ -28,7 +28,7 @@ json.dump({
         "bundleIdentifier": info["CFBundleIdentifier"],
         "developerName": "reivering",
         "subtitle": "Free music player",
-        "localizedDescription": "Open it, press Just play music. No server needed. Or connect to your own Grom server to keep your playlists in sync.",
+        "localizedDescription": "Sign in with publik and play right away, or use your own Grom server to keep your playlists in sync.",
         "iconURL": icon,
         "tintColor": "#000000",
         "category": "entertainment",

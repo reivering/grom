@@ -1,5 +1,6 @@
 // publik.rs — Sign in with publik, usage counting, and publik API as one provider option.
-// At app start, before any window of your own: `let gate = publik::ensure_signed_in(&mut ui);`. It
+// Not in publik's module: Grom runs the gate when the person picks publik on its first screen, not at app start; "back" leaves it.
+// `publik::ensure_signed_in(&mut ui)`:
 //   1. loads or provisions this computer's publik key (POST /api/v1/installs);
 //   2. shows Sign in with publik until GET /api/v1/wallet says "claimed" (no other way past it).
 //      The sign-in runs inside the app (GateUi::sign_in: a web view on the app's window); no browser opens;
@@ -178,27 +179,30 @@ fn ask(ui: &mut dyn GateUi, screen: &Screen, key: &str, until: Option<fn(&Value)
     action.or(polled).unwrap_or("retry")
 }
 
+/// This computer has signed in before. Reads no network, so Grom opens at once, also offline.
+pub fn signed_in() -> bool { std::env::var("PUBLIK_API_KEY").is_ok_and(|k| !k.is_empty()) || read_credential().is_some_and(|c| c["claimed"] == true) }
+
 /// The gate (see the top of the file). Returns (key, wallet, choice) once the person is signed in; choice is None when USES_AI is false.
-pub fn ensure_signed_in(ui: &mut dyn GateUi) -> (String, Value, Option<String>) {
-    if std::env::var_os("PUBLIK_SELF_TEST").is_some() { println!("{}", self_test()); std::process::exit(0); }
+/// None: the person went back.
+pub fn ensure_signed_in(ui: &mut dyn GateUi) -> Option<(String, Value, Option<String>)> {
     let (mut sign_note, mut sign_poll): (Option<&'static str>, bool) = (None, true);
     loop {
         let env_key = std::env::var("PUBLIK_API_KEY").ok().filter(|k| !k.is_empty());
         let c = match env_key.clone().map(|k| Ok(json!({ "key": k }))).or_else(|| read_credential().map(Ok)).unwrap_or_else(provision) {
             Ok(c) => c,
-            Err(e) => { ask(ui, &gate_screen("unreachable", None, None, Some(e), false), "", None); continue; }
+            Err(e) => { if ask(ui, &gate_screen("unreachable", None, None, Some(e), false), "", None) == "back" { return None; } continue; }
         };
         let key = c["key"].as_str().unwrap_or_default().to_string();
         let answer = read_wallet(&key);
         // Not in publik's module: a computer that signed in before still opens when publik does not answer, so downloads play offline.
         if c["claimed"] == true && !matches!(answer, Ok((_, Some(_), _)) | Ok((401 | 403, _, _))) {
             start_telemetry();
-            return (key, json!({ "claim_state": "claimed" }), c["choice"].as_str().map(String::from));
+            return Some((key, json!({ "claim_state": "claimed" }), c["choice"].as_str().map(String::from)));
         }
         let w = match answer {
-            Err(_) => { ask(ui, &gate_screen("unreachable", None, None, None, false), "", None); continue; }
+            Err(_) => { if ask(ui, &gate_screen("unreachable", None, None, None, false), "", None) == "back" { return None; } continue; }
             Ok((401, _, _)) if env_key.is_none() => { let _ = write_credential(&json!({})); continue; } // a revoked key: provision again
-            Ok((_, None, message)) => { ask(ui, &gate_screen("unreachable", None, None, message, false), "", None); continue; }
+            Ok((_, None, message)) => { if ask(ui, &gate_screen("unreachable", None, None, message, false), "", None) == "back" { return None; } continue; }
             Ok((_, Some(w), _)) => w,
         };
         if !claimed(&w) {
@@ -208,6 +212,7 @@ pub fn ensure_signed_in(ui: &mut dyn GateUi) -> (String, Value, Option<String>) 
             let claim = w["claim_url"].as_str().or(c["claim_url"].as_str()).map(String::from);
             let embed = w["embed_url"].as_str().or(c["embed_url"].as_str()).map(String::from).or_else(|| claim.as_ref().map(|u| u.replacen("/claim/", "/embed/claim/", 1)));
             let a = ask(ui, &gate_screen("sign_in", Some(&w), sign_note, None, browser), &key, if browser && sign_poll { Some(claimed) } else { None });
+            if a == "back" { return None; }
             if a == "sign_in" && !browser {
                 if let (Some(sign_in), Some(embed)) = (ui.sign_in(), embed) { sign_in(embed.as_str()); } // "done" or "closed": read GET /wallet again
             } else if a == "sign_in" {
@@ -221,11 +226,11 @@ pub fn ensure_signed_in(ui: &mut dyn GateUi) -> (String, Value, Option<String>) 
         let mut choice = if USES_AI { read_credential().and_then(|c| c["choice"].as_str().map(String::from)) } else { None };
         if USES_AI && choice.is_none() { choice = Some("publik".to_string()); set_choice(choice.as_deref()); } // no pay screen at start: publik is the choice; the app offers a plan when publik answers 402
         start_telemetry();
-        return (key, w, choice);
+        return Some((key, w, choice));
     }
 }
 
-/// Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes ensure_signed_in() print this line and exit.
+/// Builder check, run by the BUILT app: PUBLIK_SELF_TEST=1 makes main() print this line and exit.
 pub fn self_test() -> String {
     let result = provision().and_then(|c| read_wallet(c["key"].as_str().unwrap_or_default())).and_then(|(code, w, message)| match w {
         Some(_) => Ok(()),
@@ -384,6 +389,12 @@ mod tests {
         fn open_url(&mut self, _: &str) {}
     }
 
+    struct GoesBack;
+    impl GateUi for GoesBack {
+        fn show(&mut self, _: &Screen, _: Arc<AtomicBool>) -> Option<&'static str> { Some("back") }
+        fn open_url(&mut self, _: &str) {}
+    }
+
     #[test]
     fn opens_offline_after_a_sign_in() {
         let dir = std::env::temp_dir().join(format!("grom-gate-{}", std::process::id()));
@@ -393,8 +404,11 @@ mod tests {
             std::env::set_var("PUBLIK_ORIGIN", "http://127.0.0.1:9");
             std::env::set_var("DO_NOT_TRACK", "1");
         }
+        assert!(!signed_in());
+        assert!(ensure_signed_in(&mut GoesBack).is_none()); // publik is not reachable, and the person goes back
         write_credential(&json!({ "key": "pk_test", "claimed": true })).unwrap();
-        assert_eq!(ensure_signed_in(&mut NoScreens).0, "pk_test");
+        assert!(signed_in());
+        assert_eq!(ensure_signed_in(&mut NoScreens).unwrap().0, "pk_test");
         let _ = std::fs::remove_dir_all(dir);
     }
 }

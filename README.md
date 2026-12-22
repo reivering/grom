@@ -6,13 +6,15 @@ Fast, sleek, OLED monochrome music streaming app, on its own or with your own se
 
 ## Just play music
 
-Open the desktop, Android or iPhone app and choose **Just play music**: search, play, download and make playlists with no server. The backend runs inside the app, reachable only from that device, and the library is saved in the app's data folder (`library.db`). Pasted YouTube links need `yt-dlp`, so they work on a computer that has it installed, or through a server.
+The desktop, Android and iPhone apps ask how you want to listen: **Sign in with publik** or **Use your own server**.
 
-Host your own server (below) when you want your playlists and likes in sync on several devices. The library on your device is not copied to the server. The web app always runs from a server.
+With a [publik](https://publikhq.com) account you search, play, download and make playlists right away, with no server. The backend runs inside the app, reachable only from that device, and the library is saved in the app's data folder (`library.db`). Pasted YouTube links need `yt-dlp`, so they work on a computer that has it installed, or through a server.
+
+Host your own server (below) when you want your playlists and likes in sync on several devices; it needs no publik account. The library on your device is not copied to the server. The web app always runs from a server.
 
 ## Self-hosted server & Jellyfin-style login
 
-The apps ask, if you choose **Connect to your server**, for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
+The apps ask, if you choose **Use your own server**, for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
 
 ## Local files (on-device only)
 
