@@ -45,7 +45,7 @@ interface LibraryContextValue {
 }
 
 const EMPTY_LIBRARY: LibrarySnapshot = {
-  settings: { display_name: 'Cyril' },
+  settings: { display_name: '' },
   liked_tracks: [],
   playlists: [],
   saved_albums: [],

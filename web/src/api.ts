@@ -1,4 +1,6 @@
 import type {
+  AdminOverview,
+  AdminUser,
   AppView,
   AuthUser,
   DiscoveryResponse,
@@ -74,6 +76,37 @@ export function setServerUrl(raw: string | null): string {
   return normalized;
 }
 
+const LOCAL_MODE_KEY = 'grom_local_mode';
+
+/** The desktop app has the backend built in, so it can play without a server. */
+export function canPlayLocally(): boolean {
+  const w = window as unknown as { __TAURI__?: { gromDesktop?: boolean } };
+  return Boolean(w.__TAURI__?.gromDesktop);
+}
+
+export function isLocalMode(): boolean {
+  try {
+    return canPlayLocally() && localStorage.getItem(LOCAL_MODE_KEY) === '1';
+  } catch {
+    return false;
+  }
+}
+
+/** Start the built-in backend and point the app at it. Its port and token change on every launch. */
+export async function startLocalMode(): Promise<void> {
+  const res = await fetch('/__local');
+  if (!res.ok) throw new Error(`Could not open the library on this computer: ${await res.text()}`);
+  const { url, token } = (await res.json()) as { url: string; token: string };
+  localStorage.setItem(LOCAL_MODE_KEY, '1');
+  localStorage.setItem(SERVER_URL_KEY, url);
+  setAuthToken(token);
+}
+
+export function leaveLocalMode() {
+  localStorage.removeItem(LOCAL_MODE_KEY);
+  setServerUrl(null);
+}
+
 export function apiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
   const url = `${getServerUrl()}${path.startsWith('/') ? path : `/${path}`}`;
@@ -137,19 +170,50 @@ export function setAuthToken(token: string | null) {
   }
 }
 
+function isNetworkFetchError(err: unknown): boolean {
+  if (!(err instanceof Error)) return false;
+  if (err.name === 'AbortError' || err.name === 'TimeoutError') return false;
+  const msg = err.message.toLowerCase();
+  return msg.includes('load failed') || msg.includes('failed to fetch') || msg.includes('networkerror');
+}
+
 async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = getAuthToken();
   const headers: Record<string, string> = {
-    'Content-Type': 'application/json',
+    ...(init?.body !== undefined ? { 'Content-Type': 'application/json' } : {}),
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
   if (init?.headers) {
     Object.assign(headers, init.headers);
   }
-  const res = await fetch(apiUrl(path), {
-    ...init,
-    headers,
-  });
+  const url = apiUrl(path);
+  const method = (init?.method ?? 'GET').toUpperCase();
+  const doFetch = () =>
+    fetch(url, {
+      ...init,
+      headers,
+    });
+
+  let res: Response;
+  try {
+    res = await doFetch();
+  } catch (err) {
+    // WebKit/Safari occasionally throws "Load failed" on a stale keep-alive socket; retry idempotent GET once.
+    if (method === 'GET' && isNetworkFetchError(err)) {
+      try {
+        res = await doFetch();
+      } catch (retryErr) {
+        if (isNetworkFetchError(retryErr)) {
+          throw new Error('Could not reach server. Check your connection or make sure your Grom server is up to date.');
+        }
+        throw retryErr;
+      }
+    } else if (isNetworkFetchError(err)) {
+      throw new Error('Could not reach server. Check your connection or make sure your Grom server is up to date.');
+    } else {
+      throw err;
+    }
+  }
   if (!res.ok) {
     let msg = `Request failed (${res.status})`;
     try {
@@ -244,10 +308,21 @@ export const api = {
       body: JSON.stringify(payload),
     }),
 
-  // Account management, admin only.
-  listUsers: () => request<AuthUser[]>('/api/users'),
+  changeOwnPassword: (current_password: string, new_password: string) =>
+    request<{ token: string }>('/api/auth/password', {
+      method: 'PUT',
+      body: JSON.stringify({ current_password, new_password }),
+    }),
+
+  // Account management & server overview, admin only.
+  listUsers: () => request<AdminUser[]>('/api/users'),
   createUser: (payload: { name: string; email: string; password: string }) =>
     request<AuthUser>('/api/users', { method: 'POST', body: JSON.stringify(payload) }),
+  updateUser: (id: string, payload: { name?: string; email?: string; is_admin?: boolean }) =>
+    request<AuthUser>(`/api/users/${encodeURIComponent(id)}`, {
+      method: 'PATCH',
+      body: JSON.stringify(payload),
+    }),
   deleteUser: (id: string) =>
     request<void>(`/api/users/${encodeURIComponent(id)}`, { method: 'DELETE' }),
   resetPassword: (id: string, password: string) =>
@@ -255,6 +330,16 @@ export const api = {
       method: 'PUT',
       body: JSON.stringify({ password }),
     }),
+  revokeUserSessions: (id: string) =>
+    request<{ revoked: number }>(`/api/users/${encodeURIComponent(id)}/revoke-sessions`, {
+      method: 'POST',
+    }),
+  getAdminOverview: () => request<AdminOverview>('/api/admin/overview'),
+  clearServerCaches: () =>
+    request<{ stream_entries_cleared: number; discovery_entries_cleared: number }>(
+      '/api/admin/cache/clear',
+      { method: 'POST' },
+    ),
 
   login: (payload: { email: string; password: string }) =>
     request<{ token: string; user: AuthUser }>('/api/auth/login', {

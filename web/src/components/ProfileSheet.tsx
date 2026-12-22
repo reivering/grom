@@ -1,7 +1,8 @@
 import React, { useState } from 'react';
-import { HardDrive, LogOut, Server, User, Users } from 'lucide-react';
+import { HardDrive, LogOut, Server, Settings, Shield, User, Users } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
+import type { SettingsTab } from '../types';
 
 export const Avatar: React.FC<{ onClick?: () => void; size?: number }> = ({ onClick, size = 32 }) => {
   const { library } = useLibrary();
@@ -22,11 +23,11 @@ interface ProfileSheetProps {
   open: boolean;
   onClose: () => void;
   onOpenLocalFiles: () => void;
-  onOpenUsers: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
 }
 
-export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpenLocalFiles, onOpenUsers }) => {
-  const { user, serverUrl, disconnectServer, logout } = useAuth();
+export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpenLocalFiles, onOpenSettings }) => {
+  const { user, serverUrl, isLocal, disconnectServer, logout } = useAuth();
   const { library, updateDisplayName } = useLibrary();
   const [name, setName] = useState(library.settings.display_name);
   const [saving, setSaving] = useState(false);
@@ -80,6 +81,16 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpe
           <button
             onClick={() => {
               onClose();
+              onOpenSettings('account');
+            }}
+            className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
+          >
+            <Settings size={22} />
+            <span className="text-[15px]">Settings</span>
+          </button>
+          <button
+            onClick={() => {
+              onClose();
               onOpenLocalFiles();
             }}
             className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
@@ -88,16 +99,28 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpe
             <span className="text-[15px]">Local files on this device</span>
           </button>
           {user?.is_admin && (
-            <button
-              onClick={() => {
-                onClose();
-                onOpenUsers();
-              }}
-              className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
-            >
-              <Users size={22} />
-              <span className="text-[15px]">Manage users</span>
-            </button>
+            <>
+              <button
+                onClick={() => {
+                  onClose();
+                  onOpenSettings('admin-overview');
+                }}
+                className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
+              >
+                <Shield size={22} />
+                <span className="text-[15px]">Admin panel</span>
+              </button>
+              <button
+                onClick={() => {
+                  onClose();
+                  onOpenSettings('admin-users');
+                }}
+                className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
+              >
+                <Users size={22} />
+                <span className="text-[15px]">Manage users</span>
+              </button>
+            </>
           )}
           <button
             onClick={() => {
@@ -108,22 +131,28 @@ export const ProfileSheet: React.FC<ProfileSheetProps> = ({ open, onClose, onOpe
           >
             <Server size={22} />
             <span className="flex-1 min-w-0">
-              <span className="block text-[15px]">Switch server</span>
+              <span className="block text-[15px]">{isLocal ? 'Connect to your server' : 'Switch server'}</span>
               <span className="block text-[12px] text-[#a7a7a7] truncate">
-                {serverUrl ? serverUrl.replace(/^https?:\/\//, '') : 'Not connected'}
+                {isLocal
+                  ? 'Sync playlists and likes on all your devices'
+                  : serverUrl
+                    ? serverUrl.replace(/^https?:\/\//, '')
+                    : 'Not connected'}
               </span>
             </span>
           </button>
-          <button
-            onClick={() => {
-              onClose();
-              void logout();
-            }}
-            className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
-          >
-            <LogOut size={22} />
-            <span className="text-[15px]">Sign out</span>
-          </button>
+          {!isLocal && (
+            <button
+              onClick={() => {
+                onClose();
+                void logout();
+              }}
+              className="flex items-center gap-4 py-3.5 text-left text-white active:opacity-60"
+            >
+              <LogOut size={22} />
+              <span className="text-[15px]">Sign out</span>
+            </button>
+          )}
         </div>
       </div>
     </div>

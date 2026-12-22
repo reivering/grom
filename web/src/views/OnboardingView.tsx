@@ -1,16 +1,22 @@
 import React, { useRef, useState } from 'react';
 import {
+  ArrowLeft,
   ArrowRight,
   Check,
   Disc3,
   FileSpreadsheet,
   Link2,
   Loader2,
+  Play,
   Server,
 } from 'lucide-react';
-import { api, getRecentServers } from '../api';
+import { api, canPlayLocally, getRecentServers } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { parseMusicCsv } from '../lib/csv';
+
+const SETUP_GUIDE_URL = 'https://github.com/reivering/grom/blob/main/SETUP.md';
+
+type Step = 'start' | 'server' | 'auth' | 'import';
 
 interface OnboardingViewProps {
   onFinished: () => void;
@@ -22,6 +28,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
     hasUsers,
     serverUrl,
     needsServer,
+    playLocally,
     connectServer,
     disconnectServer,
     register,
@@ -29,13 +36,15 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
     completeOnboarding,
   } = useAuth();
 
-  const initialStep: 'server' | 'auth' | 'import' = needsServer
-    ? 'server'
+  const initialStep: Step = needsServer
+    ? canPlayLocally()
+      ? 'start'
+      : 'server'
     : user
       ? 'import'
       : 'auth';
 
-  const [step, setStep] = useState<'server' | 'auth' | 'import'>(initialStep);
+  const [step, setStep] = useState<Step>(initialStep);
   // Like Jellyfin: only a brand-new server lets you create an account (its admin). Everyone else signs in.
   const mode: 'register' | 'login' = hasUsers ? 'login' : 'register';
 
@@ -72,6 +81,17 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
     } catch (err) {
       setServerError(err instanceof Error ? err.message : 'Could not connect to server');
     } finally {
+      setConnecting(false);
+    }
+  };
+
+  const handlePlayLocally = async () => {
+    setServerError(null);
+    setConnecting(true);
+    try {
+      await playLocally();
+    } catch (err) {
+      setServerError(err instanceof Error ? err.message : 'Could not open the library on this computer');
       setConnecting(false);
     }
   };
@@ -193,16 +213,94 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
         </div>
 
         {/* Step indicator */}
-        <div className="flex items-center gap-2 mb-6 text-[11px] uppercase tracking-widest text-[#777]">
-          <span className={step === 'server' ? 'text-white font-semibold' : ''}>01 Server</span>
-          <span>/</span>
-          <span className={step === 'auth' ? 'text-white font-semibold' : ''}>02 Account</span>
-          <span>/</span>
-          <span className={step === 'import' ? 'text-white font-semibold' : ''}>03 Import</span>
-        </div>
+        {step !== 'start' && (
+          <div className="flex items-center gap-2 mb-6 text-[11px] uppercase tracking-widest text-[#777]">
+            <span className={step === 'server' ? 'text-white font-semibold' : ''}>01 Server</span>
+            <span>/</span>
+            <span className={step === 'auth' ? 'text-white font-semibold' : ''}>02 Account</span>
+            <span>/</span>
+            <span className={step === 'import' ? 'text-white font-semibold' : ''}>03 Import</span>
+          </div>
+        )}
 
-        {step === 'server' ? (
+        {step === 'start' ? (
           <div>
+            <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
+              Start listening
+            </h1>
+            <p className="text-[13px] text-[#a3a3a3] mb-6">
+              Search, play, download and make playlists. No server or Grom account needed. Your
+              library is saved on this computer.
+            </p>
+
+            <button
+              type="button"
+              autoFocus
+              disabled={connecting}
+              onClick={() => void handlePlayLocally()}
+              className="w-full bg-white text-black font-semibold text-[14px] py-2.5 rounded-full flex items-center justify-center gap-2 hover:opacity-90 disabled:opacity-50 transition-opacity"
+            >
+              {connecting ? (
+                <Loader2 size={16} className="animate-spin" />
+              ) : (
+                <>
+                  <Play size={15} fill="currentColor" />
+                  <span>Just play music</span>
+                </>
+              )}
+            </button>
+
+            {serverError && (
+              <div className="mt-4 text-[12px] text-red-400 border border-red-500/30 bg-red-500/10 rounded-md px-3 py-2">
+                {serverError}
+              </div>
+            )}
+
+            <div className="mt-8 pt-6 border-t border-white/[0.1]">
+              <h2 className="text-[15px] font-semibold mb-1.5">Listen on more than one device?</h2>
+              <p className="text-[13px] text-[#a3a3a3] mb-4">
+                Host your own Grom server to keep your playlists and likes in sync on your phone and
+                computers.
+              </p>
+              <div className="flex flex-wrap items-center gap-x-5 gap-y-3">
+                <button
+                  type="button"
+                  disabled={connecting}
+                  onClick={() => {
+                    setServerError(null);
+                    setStep('server');
+                  }}
+                  className="px-4 py-2 rounded-full border border-white/25 text-[13px] font-medium flex items-center gap-2 hover:border-white/60 disabled:opacity-50 transition-colors"
+                >
+                  <Server size={14} />
+                  <span>Connect to your server</span>
+                </button>
+                <a
+                  href={SETUP_GUIDE_URL}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-[13px] text-[#a3a3a3] underline underline-offset-4 hover:text-white transition-colors"
+                >
+                  How to set one up
+                </a>
+              </div>
+            </div>
+          </div>
+        ) : step === 'server' ? (
+          <div>
+            {canPlayLocally() && (
+              <button
+                type="button"
+                onClick={() => {
+                  setServerError(null);
+                  setStep('start');
+                }}
+                className="mb-4 flex items-center gap-1.5 text-[13px] text-[#a3a3a3] hover:text-white transition-colors"
+              >
+                <ArrowLeft size={14} />
+                <span>Back</span>
+              </button>
+            )}
             <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
               Connect to your server
             </h1>

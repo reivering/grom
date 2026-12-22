@@ -2,11 +2,17 @@
 
 # Grom
 
-Fast, sleek, OLED monochrome self-hosted music streaming app — Rust (`axum`) backend + TypeScript (`React + Vite + Tailwind`) frontend, with a native **Rust desktop app** (`tao` + `wry`) and an **Android APK**.
+Fast, sleek, OLED monochrome music streaming app, on its own or with your own server — Rust (`axum`) backend + TypeScript (`React + Vite + Tailwind`) frontend, with a native **Rust desktop app** (`tao` + `wry`) and an **Android APK**.
+
+## Just play music (desktop)
+
+Open the desktop app and choose **Just play music**: search, play, download and make playlists with no server. The backend runs inside the app, reachable only from that computer, and the library is saved in the app's data folder (`library.db`). Pasted YouTube links also need `yt-dlp` installed; everything else works without it.
+
+Host your own server (below) when you want your playlists and likes in sync on several devices. The library on your computer is not copied to the server. The Android app needs a server.
 
 ## Self-hosted server & Jellyfin-style login
 
-The desktop app and Android APK ask for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
+The Android APK, and the desktop app if you choose **Connect to your server**, ask for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
 
 ## Local files (on-device only)
 
@@ -53,4 +59,4 @@ Grom is a personal, self-hosted player. Run it for yourself and people you know,
 
 ## Is it legal?
 
-Grom is independent open-source software. The project hosts no music and runs no service: each Grom server is run by its owner, for its owner's own accounts. Grom is not affiliated with, endorsed by or connected to Spotify, YouTube, Google, Deezer or any other company whose services it talks to; their names appear only to describe compatibility. Whether and how you use Grom is up to you, in line with the laws and terms that apply where you live.
+Grom is independent open-source software. The project hosts no music and runs no service: each person runs Grom on their own computer or server, for themselves or their own accounts. Grom is not affiliated with, endorsed by or connected to Spotify, YouTube, Google, Deezer or any other company whose services it talks to; their names appear only to describe compatibility. Whether and how you use Grom is up to you, in line with the laws and terms that apply where you live.

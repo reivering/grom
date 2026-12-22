@@ -31,6 +31,31 @@ pub struct AuthUser {
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdminUser {
+    pub id: String,
+    pub name: String,
+    pub email: String,
+    pub onboarding_completed: bool,
+    pub created_at: i64,
+    pub is_admin: bool,
+    pub active_sessions: i64,
+    pub liked_count: i64,
+    pub playlist_count: i64,
+    pub play_count: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct AdminDbStats {
+    pub users_count: i64,
+    pub admin_count: i64,
+    pub active_sessions: i64,
+    pub total_likes: i64,
+    pub total_playlists: i64,
+    pub total_plays: i64,
+    pub total_notes: i64,
+}
+
+#[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct PlaylistSummary {
     pub id: String,
     pub title: String,
@@ -427,6 +452,20 @@ impl Database {
         Ok(token)
     }
 
+    /// Signs in the one account of a library that lives inside the app, creating it on first use.
+    /// Its email and password hash are not valid ones, so nobody can sign in to it with a form.
+    pub fn local_session(&self) -> Result<String, AppError> {
+        let user = match self.get_user_with_hash_by_email("local")? {
+            Some((user, _)) => user,
+            None => {
+                let user = self.create_user("", "local", "!", true)?;
+                self.complete_onboarding(&user.id)?;
+                user
+            }
+        };
+        self.create_session(&user.id)
+    }
+
     pub fn get_user_by_token(&self, token: &str) -> Result<Option<AuthUser>, AppError> {
         let conn = self
             .conn
@@ -454,30 +493,205 @@ impl Database {
         .map_err(db_err)
     }
 
-    pub fn list_users(&self) -> Result<Vec<AuthUser>, AppError> {
+    pub fn get_user_with_hash_by_id(
+        &self,
+        user_id: &str,
+    ) -> Result<Option<(AuthUser, String)>, AppError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.query_row(
+            "SELECT id, name, email, onboarding_completed, created_at, is_admin, password_hash
+             FROM users WHERE id = ?1",
+            params![user_id],
+            |row| {
+                Ok((
+                    AuthUser {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        email: row.get(2)?,
+                        onboarding_completed: row.get::<_, i64>(3)? != 0,
+                        created_at: row.get(4)?,
+                        is_admin: row.get::<_, i64>(5)? != 0,
+                    },
+                    row.get::<_, String>(6)?,
+                ))
+            },
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
+    pub fn list_users(&self) -> Result<Vec<AdminUser>, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let now = now_ts();
         let mut stmt = conn
             .prepare(
-                "SELECT id, name, email, onboarding_completed, created_at, is_admin
-                 FROM users ORDER BY created_at",
+                "SELECT
+                    u.id,
+                    u.name,
+                    u.email,
+                    u.onboarding_completed,
+                    u.created_at,
+                    u.is_admin,
+                    (SELECT COUNT(*) FROM sessions s WHERE s.user_id = u.id AND s.expires_at > ?1),
+                    (SELECT COUNT(*) FROM user_liked_tracks l WHERE l.user_id = u.id),
+                    (SELECT COUNT(*) FROM playlists p WHERE p.user_id = u.id),
+                    (SELECT COUNT(*) FROM play_history h WHERE h.user_id = u.id)
+                 FROM users u
+                 ORDER BY u.created_at",
             )
             .map_err(db_err)?;
-        stmt.query_map([], |row| {
-            Ok(AuthUser {
+        stmt.query_map(params![now], |row| {
+            Ok(AdminUser {
                 id: row.get(0)?,
                 name: row.get(1)?,
                 email: row.get(2)?,
                 onboarding_completed: row.get::<_, i64>(3)? != 0,
                 created_at: row.get(4)?,
                 is_admin: row.get::<_, i64>(5)? != 0,
+                active_sessions: row.get(6)?,
+                liked_count: row.get(7)?,
+                playlist_count: row.get(8)?,
+                play_count: row.get(9)?,
             })
         })
         .map_err(db_err)?
         .collect::<Result<_, _>>()
         .map_err(db_err)
+    }
+
+    pub fn update_user(
+        &self,
+        user_id: &str,
+        name: Option<&str>,
+        email: Option<&str>,
+        is_admin: Option<bool>,
+    ) -> Result<Option<AuthUser>, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let existing: Option<AuthUser> = conn
+            .query_row(
+                "SELECT id, name, email, onboarding_completed, created_at, is_admin
+                 FROM users WHERE id = ?1",
+                params![user_id],
+                |row| {
+                    Ok(AuthUser {
+                        id: row.get(0)?,
+                        name: row.get(1)?,
+                        email: row.get(2)?,
+                        onboarding_completed: row.get::<_, i64>(3)? != 0,
+                        created_at: row.get(4)?,
+                        is_admin: row.get::<_, i64>(5)? != 0,
+                    })
+                },
+            )
+            .optional()
+            .map_err(db_err)?;
+        let Some(mut user) = existing else {
+            return Ok(None);
+        };
+        if let Some(n) = name {
+            user.name = n.trim().to_string();
+        }
+        if let Some(e) = email {
+            let norm = e.trim().to_lowercase();
+            let dup: i64 = conn
+                .query_row(
+                    "SELECT COUNT(*) FROM users WHERE email = ?1 AND id != ?2",
+                    params![norm, user_id],
+                    |r| r.get(0),
+                )
+                .map_err(db_err)?;
+            if dup > 0 {
+                return Err(AppError::BadRequest(
+                    "An account with this email already exists".into(),
+                ));
+            }
+            user.email = norm;
+        }
+        if let Some(flag) = is_admin {
+            if !flag && user.is_admin {
+                let admins: i64 = conn
+                    .query_row("SELECT COUNT(*) FROM users WHERE is_admin = 1", [], |r| {
+                        r.get(0)
+                    })
+                    .map_err(db_err)?;
+                if admins <= 1 {
+                    return Err(AppError::BadRequest(
+                        "Cannot remove admin role from the last admin".into(),
+                    ));
+                }
+            }
+            user.is_admin = flag;
+        }
+        conn.execute(
+            "UPDATE users SET name = ?1, email = ?2, is_admin = ?3 WHERE id = ?4",
+            params![user.name, user.email, user.is_admin, user_id],
+        )
+        .map_err(db_err)?;
+        Ok(Some(user))
+    }
+
+    pub fn revoke_user_sessions(&self, user_id: &str) -> Result<usize, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let deleted = conn
+            .execute("DELETE FROM sessions WHERE user_id = ?1", params![user_id])
+            .map_err(db_err)?;
+        Ok(deleted)
+    }
+
+    pub fn admin_stats(&self) -> Result<AdminDbStats, AppError> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let now = now_ts();
+        let users_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
+            .map_err(db_err)?;
+        let admin_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM users WHERE is_admin = 1", [], |r| {
+                r.get(0)
+            })
+            .map_err(db_err)?;
+        let active_sessions: i64 = conn
+            .query_row(
+                "SELECT COUNT(*) FROM sessions WHERE expires_at > ?1",
+                params![now],
+                |r| r.get(0),
+            )
+            .map_err(db_err)?;
+        let total_likes: i64 = conn
+            .query_row("SELECT COUNT(*) FROM user_liked_tracks", [], |r| r.get(0))
+            .map_err(db_err)?;
+        let total_playlists: i64 = conn
+            .query_row("SELECT COUNT(*) FROM playlists", [], |r| r.get(0))
+            .map_err(db_err)?;
+        let total_plays: i64 = conn
+            .query_row("SELECT COUNT(*) FROM play_history", [], |r| r.get(0))
+            .map_err(db_err)?;
+        let total_notes: i64 = conn
+            .query_row("SELECT COUNT(*) FROM song_notes", [], |r| r.get(0))
+            .map_err(db_err)?;
+        Ok(AdminDbStats {
+            users_count,
+            admin_count,
+            active_sessions,
+            total_likes,
+            total_playlists,
+            total_plays,
+            total_notes,
+        })
     }
 
     /// Deletes an account with its library, history and sessions. Returns false if it didn't exist.

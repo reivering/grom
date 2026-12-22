@@ -1,13 +1,15 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod downloads;
+mod gate;
+mod publik;
 
 use include_dir::{Dir, include_dir};
 use std::borrow::Cow;
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
-    event_loop::{ControlFlow, EventLoop},
+    event_loop::{ControlFlow, EventLoopBuilder},
     window::WindowBuilder,
 };
 use wry::{
@@ -48,6 +50,27 @@ fn serve_asset(path: &str) -> Response<Cow<'static, [u8]>> {
     }
 }
 
+/// "Play on this computer": the backend runs inside the app, so no server is needed.
+fn start_local(
+    running: &std::cell::OnceCell<(String, String)>,
+    library_db: &std::path::Path,
+) -> Response<Cow<'static, [u8]>> {
+    let started = match running.get() {
+        Some(local) => Ok(local),
+        None => grom_backend::start_local(&library_db.to_string_lossy())
+            .map(|local| running.get_or_init(|| local)),
+    };
+    let (status, body) = match started {
+        Ok((url, token)) => (200, format!(r#"{{"url":"{url}","token":"{token}"}}"#)),
+        Err(e) => (500, e),
+    };
+    Response::builder()
+        .status(status)
+        .header(CONTENT_TYPE, "application/json")
+        .body(Cow::Owned(body.into_bytes()))
+        .expect("valid response")
+}
+
 fn open_in_browser(url: &str) {
     #[cfg(target_os = "linux")]
     let cmd = ("xdg-open", vec![url]);
@@ -67,7 +90,15 @@ fn main() {
         // SAFETY: set before any other thread starts.
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
-    let event_loop = EventLoop::new();
+    let event_loop = EventLoopBuilder::<gate::View>::with_user_event().build();
+    // Sign in with publik runs before Grom's own screens: the gate thread draws in the webview,
+    // then loads the app. PUBLIK_SELF_TEST makes it print one line and exit.
+    let (gate_tx, gate_rx) = std::sync::mpsc::channel::<String>();
+    let proxy = event_loop.create_proxy();
+    std::thread::spawn(move || {
+        publik::ensure_signed_in(&mut gate::WindowGate { proxy: proxy.clone(), rx: gate_rx });
+        let _ = proxy.send_event(gate::View::Url("grom://localhost/index.html".into()));
+    });
 
     let window = WindowBuilder::new()
         .with_title("Grom")
@@ -83,6 +114,9 @@ fn main() {
         .join("grom-desktop");
     let _ = std::fs::create_dir_all(&data_dir);
     let downloads_dir = data_dir.join("downloads");
+    let library_db = data_dir.join("library.db");
+    // Address and token of the built-in backend, started the first time the app asks for it.
+    let local = std::cell::OnceCell::new();
     // Linux: WebKitGTK can't play blob: audio, so downloads live on disk and play from a
     // private loopback server (see downloads.rs). Other platforms keep them in IndexedDB.
     let disk_base = if cfg!(target_os = "linux") {
@@ -102,11 +136,22 @@ fn main() {
         .with_custom_protocol("grom".into(), move |_id, req| {
             if req.uri().path().starts_with(downloads::PREFIX) {
                 downloads::handle(&downloads_dir, &req)
+            } else if req.uri().path() == "/__local" {
+                start_local(&local, &library_db)
             } else {
                 serve_asset(req.uri().path())
             }
         })
-        .with_url("grom://localhost/index.html")
+        .with_html("<body style=background:#000>")
+        .with_ipc_handler({
+            let tx = gate_tx.clone();
+            move |req| { let _ = tx.send(req.into_body()); }
+        })
+        .with_on_page_load_handler(move |event, url| {
+            if matches!(event, wry::PageLoadEvent::Finished) && url.starts_with("https://publikhq.com/embed/done") {
+                let _ = gate_tx.send(gate::DONE.into());
+            }
+        })
         // Links the app opens in a new window (e.g. "Open in Spotify") go to the system browser.
         .with_new_window_req_handler(|url| {
             if url.starts_with("https://") || url.starts_with("http://") {
@@ -119,7 +164,7 @@ fn main() {
     // On Linux, attach to tao's GTK container: works on both Wayland and X11
     // (building from a raw window handle only works on X11).
     #[cfg(target_os = "linux")]
-    let _webview = {
+    let webview = {
         use tao::platform::unix::WindowExtUnix;
         use wry::WebViewBuilderExtUnix;
         builder
@@ -127,10 +172,15 @@ fn main() {
             .expect("Failed to create WebView")
     };
     #[cfg(not(target_os = "linux"))]
-    let _webview = builder.build(&window).expect("Failed to create WebView");
+    let webview = builder.build(&window).expect("Failed to create WebView");
 
     event_loop.run(move |event, _, control_flow| {
         *control_flow = ControlFlow::Wait;
+        match &event {
+            Event::UserEvent(gate::View::Html(html)) => { let _ = webview.load_html(html); }
+            Event::UserEvent(gate::View::Url(url)) => { let _ = webview.load_url(url); }
+            _ => {}
+        }
         if let Event::WindowEvent {
             event: WindowEvent::CloseRequested,
             ..

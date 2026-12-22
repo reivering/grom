@@ -8,12 +8,15 @@ import {
   Mic2,
   Search,
   Server,
+  Settings,
+  Shield,
   User,
   Users,
   X,
 } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
+import type { SettingsTab } from '../types';
 
 interface TopBarProps {
   canGoBack: boolean;
@@ -28,7 +31,8 @@ interface TopBarProps {
   lyricsActive: boolean;
   onToggleLyrics: () => void;
   onOpenFullscreen: () => void;
-  onOpenUsers: () => void;
+  onOpenSettings: (tab?: SettingsTab) => void;
+  settingsActive?: boolean;
 }
 
 export const TopBar: React.FC<TopBarProps> = ({
@@ -44,9 +48,10 @@ export const TopBar: React.FC<TopBarProps> = ({
   lyricsActive,
   onToggleLyrics,
   onOpenFullscreen,
-  onOpenUsers,
+  onOpenSettings,
+  settingsActive,
 }) => {
-  const { user, serverUrl, disconnectServer, logout } = useAuth();
+  const { user, serverUrl, isLocal, disconnectServer, logout } = useAuth();
   const { library, updateDisplayName } = useLibrary();
   const [editingProfile, setEditingProfile] = useState(false);
   const [nameInput, setNameInput] = useState(library.settings.display_name);
@@ -130,6 +135,13 @@ export const TopBar: React.FC<TopBarProps> = ({
         >
           <Maximize2 size={15} strokeWidth={1.8} />
         </button>
+        <button
+          onClick={() => onOpenSettings('account')}
+          title="Settings"
+          className={`hidden md:inline-flex p-1.5 rounded hover:text-white transition-colors ${settingsActive ? 'text-white' : ''}`}
+        >
+          <Settings size={16} strokeWidth={1.8} />
+        </button>
 
         {/* User profile pill / greeting name editor */}
         <div className="relative">
@@ -184,18 +196,42 @@ export const TopBar: React.FC<TopBarProps> = ({
               </form>
               {user && (
                 <div className="mt-3 pt-2.5 border-t border-white/[0.1] flex flex-col gap-2">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditingProfile(false);
+                      onOpenSettings('account');
+                    }}
+                    className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                  >
+                    <Settings size={13} />
+                    <span>Settings</span>
+                  </button>
                   {user.is_admin && (
-                    <button
-                      type="button"
-                      onClick={() => {
-                        setEditingProfile(false);
-                        onOpenUsers();
-                      }}
-                      className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
-                    >
-                      <Users size={13} />
-                      <span>Manage users</span>
-                    </button>
+                    <>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingProfile(false);
+                          onOpenSettings('admin-overview');
+                        }}
+                        className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                      >
+                        <Shield size={13} />
+                        <span>Admin panel</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setEditingProfile(false);
+                          onOpenSettings('admin-users');
+                        }}
+                        className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                      >
+                        <Users size={13} />
+                        <span>Manage users</span>
+                      </button>
+                    </>
                   )}
                   <button
                     type="button"
@@ -208,22 +244,28 @@ export const TopBar: React.FC<TopBarProps> = ({
                     <span className="flex items-center gap-2 truncate">
                       <Server size={13} className="shrink-0" />
                       <span className="truncate">
-                        {serverUrl ? serverUrl.replace(/^https?:\/\//, '') : 'Change server'}
+                        {isLocal
+                          ? 'Sync with your own server'
+                          : serverUrl
+                            ? serverUrl.replace(/^https?:\/\//, '')
+                            : 'Change server'}
                       </span>
                     </span>
-                    <span className="text-[11px] text-[#666] shrink-0">Switch</span>
+                    <span className="text-[11px] text-[#666] shrink-0">{isLocal ? 'Connect' : 'Switch'}</span>
                   </button>
-                  <button
-                    type="button"
-                    onClick={() => {
-                      setEditingProfile(false);
-                      void logout();
-                    }}
-                    className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
-                  >
-                    <LogOut size={13} />
-                    <span>Sign out</span>
-                  </button>
+                  {!isLocal && (
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setEditingProfile(false);
+                        void logout();
+                      }}
+                      className="w-full flex items-center gap-2 text-[12px] text-[#8e8e8e] hover:text-white transition-colors"
+                    >
+                      <LogOut size={13} />
+                      <span>Sign out</span>
+                    </button>
+                  )}
                 </div>
               )}
             </div>

@@ -69,7 +69,12 @@ impl YtDlpProvider {
             ])
             .output()
             .await
-            .map_err(|e| AppError::Internal(format!("Failed to run yt-dlp: {e}")))?;
+            .map_err(|e| match e.kind() {
+                std::io::ErrorKind::NotFound => AppError::Internal(
+                    "YouTube links need yt-dlp, which isn't installed. Spotify links and search work without it.".into(),
+                ),
+                _ => AppError::Internal(format!("Failed to run yt-dlp: {e}")),
+            })?;
 
         if !output.status.success() {
             let stderr = String::from_utf8_lossy(&output.stderr);

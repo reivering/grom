@@ -57,7 +57,7 @@ export const SongNotes: React.FC<{ className?: string }> = ({ className = '' }) 
               className={`group rounded-md px-2.5 py-1.5 text-[13px] transition-colors ${live ? 'bg-white/20' : 'bg-white/[0.07]'}`}
             >
               <div className="flex items-center gap-2 text-[11px] text-white/55">
-                <span className="font-semibold text-white/80">{n.author}</span>
+                <span className="font-semibold text-white/80">{n.author || 'You'}</span>
                 {n.at_sec != null && (
                   <button onClick={() => seek(n.at_sec!)} className="tabular-nums hover:text-white underline-offset-2 hover:underline">
                     {formatTime(n.at_sec)}

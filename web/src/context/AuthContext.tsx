@@ -3,10 +3,13 @@ import {
   api,
   getAuthToken,
   getServerUrl,
+  isLocalMode,
   isNativeApp,
+  leaveLocalMode,
   probeServer,
   setAuthToken,
   setServerUrl,
+  startLocalMode,
 } from '../api';
 import type { AuthUser } from '../types';
 
@@ -15,7 +18,10 @@ interface AuthContextValue {
   hasUsers: boolean;
   serverUrl: string;
   needsServer: boolean;
+  /** Playing without a server: the library lives in the desktop app. */
+  isLocal: boolean;
   loading: boolean;
+  playLocally: () => Promise<void>;
   connectServer: (rawUrl: string) => Promise<string>;
   disconnectServer: () => void;
   register: (name: string, email: string, password: string) => Promise<AuthUser>;
@@ -29,6 +35,12 @@ const AuthContext = createContext<AuthContextValue | null>(null);
 
 const CACHED_USER_KEY = 'grom_cached_user';
 
+/** The local account has no name, email or server to manage. */
+const forDisplay = (user: AuthUser | null): AuthUser | null =>
+  user && isLocalMode()
+    ? { ...user, name: user.name || 'You', email: 'Saved on this computer', is_admin: false }
+    : user;
+
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [user, setUser] = useState<AuthUser | null>(null);
   const [hasUsers, setHasUsers] = useState(false);
@@ -37,6 +49,17 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   const [loading, setLoading] = useState(true);
 
   const refreshAuth = useCallback(async () => {
+    if (isLocalMode()) {
+      try {
+        await startLocalMode();
+      } catch (err) {
+        console.error(err);
+        setUser(null);
+        setNeedsServer(true);
+        setLoading(false);
+        return;
+      }
+    }
     if (isNativeApp() && !getServerUrl()) {
       setUser(null);
       setNeedsServer(true);
@@ -45,7 +68,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     }
     try {
       const res = await api.getAuthMe();
-      setUser(res.user);
+      setUser(forDisplay(res.user));
       setHasUsers(res.has_users);
       setNeedsServer(false);
       if (res.user) localStorage.setItem(CACHED_USER_KEY, JSON.stringify(res.user));
@@ -77,8 +100,14 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     void refreshAuth();
   }, [refreshAuth]);
 
+  const playLocally = useCallback(async () => {
+    await startLocalMode();
+    await refreshAuth();
+  }, [refreshAuth]);
+
   const connectServer = useCallback(async (rawUrl: string) => {
     const verified = await probeServer(rawUrl);
+    leaveLocalMode();
     setServerUrl(verified);
     setServerUrlState(verified);
     setNeedsServer(false);
@@ -94,6 +123,10 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
   }, []);
 
   const disconnectServer = useCallback(() => {
+    if (isLocalMode()) {
+      leaveLocalMode();
+      setServerUrlState('');
+    }
     setAuthToken(null);
     setUser(null);
     setNeedsServer(true);
@@ -138,7 +171,9 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
         hasUsers,
         serverUrl,
         needsServer,
+        isLocal: user !== null && isLocalMode(),
         loading,
+        playLocally,
         connectServer,
         disconnectServer,
         register,

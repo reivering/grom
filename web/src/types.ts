@@ -64,6 +64,37 @@ export interface AuthUser {
   is_admin: boolean;
 }
 
+export interface AdminUser extends AuthUser {
+  active_sessions: number;
+  liked_count: number;
+  playlist_count: number;
+  play_count: number;
+}
+
+export interface AdminOverview {
+  version: string;
+  uptime_secs: number;
+  stats: {
+    users_count: number;
+    admin_count: number;
+    active_sessions: number;
+    total_likes: number;
+    total_playlists: number;
+    total_plays: number;
+    total_notes: number;
+  };
+  stream_cache_entries: number;
+  discovery_cache_entries: number;
+  db_size_bytes: number;
+  db_path: string;
+  ytdlp_path: string;
+  stream_url_ttl_secs: number;
+  host: string;
+  port: number;
+}
+
+export type SettingsTab = 'account' | 'server' | 'admin-overview' | 'admin-users';
+
 export interface PlaylistSummary {
   id: string;
   title: string;
@@ -170,4 +201,5 @@ export type AppView =
   | { kind: 'artist'; id: string; source?: string }
   | { kind: 'local' }
   | { kind: 'mix'; mix: Mix }
-  | { kind: 'lyrics' };
+  | { kind: 'lyrics' }
+  | { kind: 'settings'; tab?: SettingsTab };

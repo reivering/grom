@@ -4,7 +4,6 @@ import { openArtistByName } from './api';
 import { BottomNav } from './components/BottomNav';
 import { FullscreenPlayer } from './components/FullscreenPlayer';
 import { ImportModal } from './components/ImportModal';
-import { UsersModal } from './components/UsersModal';
 import { InstallBanner } from './components/InstallBanner';
 import { UpdateBanner } from './components/UpdateBanner';
 import { MiniPlayer } from './components/MiniPlayer';
@@ -19,7 +18,7 @@ import { LibraryProvider } from './context/LibraryContext';
 import { PlayerProvider } from './context/PlayerContext';
 import { popBackLayer } from './lib/backStack';
 import { useIsMobile } from './lib/useIsMobile';
-import type { AppView } from './types';
+import type { AppView, SettingsTab } from './types';
 import { DetailView } from './views/DetailView';
 import { HomeView } from './views/HomeView';
 import { LibraryView } from './views/LibraryView';
@@ -27,6 +26,7 @@ import { LocalFilesView } from './views/LocalFilesView';
 import { LyricsView } from './views/LyricsView';
 import { OnboardingView } from './views/OnboardingView';
 import { SearchView } from './views/SearchView';
+import { SettingsView } from './views/SettingsView';
 
 const AppShell: React.FC = () => {
   const [history, setHistory] = useState<AppView[]>([{ kind: 'home' }]);
@@ -35,7 +35,6 @@ const AppShell: React.FC = () => {
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const [queueOpen, setQueueOpen] = useState(false);
   const [importOpen, setImportOpen] = useState(false);
-  const [usersOpen, setUsersOpen] = useState(false);
   const [fullscreenOpen, setFullscreenOpen] = useState(false);
   const [mobileLyricsOpen, setMobileLyricsOpen] = useState(false);
   const [profileOpen, setProfileOpen] = useState(false);
@@ -126,6 +125,11 @@ const AppShell: React.FC = () => {
     };
   }, []);
 
+  const openSettings = useCallback(
+    (tab?: SettingsTab) => navigate({ kind: 'settings', tab }),
+    [navigate]
+  );
+
   const openNowPlaying = useCallback(() => setFullscreenOpen(true), []);
 
   return (
@@ -169,7 +173,8 @@ const AppShell: React.FC = () => {
                 lyricsActive={false}
                 onToggleLyrics={handleToggleLyrics}
                 onOpenFullscreen={() => setFullscreenOpen(true)}
-                onOpenUsers={() => setUsersOpen(true)}
+                onOpenSettings={openSettings}
+                settingsActive={view.kind === 'settings'}
               />
 
               <main
@@ -207,6 +212,9 @@ const AppShell: React.FC = () => {
                   <DetailView view={view} onNavigate={navigate} onBack={goBack} />
                 )}
                 {view.kind === 'local' && <LocalFilesView onNavigate={navigate} onBack={goBack} />}
+                {view.kind === 'settings' && (
+                  <SettingsView initialTab={view.tab} onNavigate={navigate} onBack={goBack} />
+                )}
               </main>
             </div>
 
@@ -273,9 +281,8 @@ const AppShell: React.FC = () => {
         open={profileOpen}
         onClose={() => setProfileOpen(false)}
         onOpenLocalFiles={() => navigate({ kind: 'local' })}
-        onOpenUsers={() => setUsersOpen(true)}
+        onOpenSettings={openSettings}
       />
-      <UsersModal open={usersOpen} onClose={() => setUsersOpen(false)} />
     </div>
   );
 };
