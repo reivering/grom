@@ -83,6 +83,8 @@ export interface SyncResult {
   available: boolean;
   /** Typed on another device to sync with this one; null while this device doesn't sync. */
   code: string | null;
+  /** The same code as a web address, for the QR code. */
+  link?: string | null;
   /** This device got something new. */
   changed?: boolean;
   error?: string;

@@ -17,6 +17,7 @@ import { AuthProvider, useAuth } from './context/AuthContext';
 import { LibraryProvider } from './context/LibraryContext';
 import { PlayerProvider } from './context/PlayerContext';
 import { popBackLayer } from './lib/backStack';
+import { forgetScannedCode, onScannedCode } from './lib/syncLink';
 import { useIsMobile } from './lib/useIsMobile';
 import type { AppView, SettingsTab } from './types';
 import { DetailView } from './views/DetailView';
@@ -29,6 +30,7 @@ import { SearchView } from './views/SearchView';
 import { SettingsView } from './views/SettingsView';
 
 const AppShell: React.FC = () => {
+  const { isLocal } = useAuth();
   const [history, setHistory] = useState<AppView[]>([{ kind: 'home' }]);
   const [histIdx, setHistIdx] = useState(0);
   const [searchQuery, setSearchQuery] = useState('');
@@ -128,6 +130,14 @@ const AppShell: React.FC = () => {
   const openSettings = useCallback(
     (tab?: SettingsTab) => navigate({ kind: 'settings', tab }),
     [navigate]
+  );
+
+  // A scanned sync code: show it in Settings, where the person says yes to it.
+  const openSettingsRef = useRef(openSettings);
+  openSettingsRef.current = openSettings;
+  useEffect(
+    () => onScannedCode(() => (isLocal ? openSettingsRef.current('server') : forgetScannedCode())),
+    [isLocal]
   );
 
   const openNowPlaying = useCallback(() => setFullscreenOpen(true), []);

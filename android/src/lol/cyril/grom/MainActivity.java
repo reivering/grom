@@ -179,7 +179,7 @@ public class MainActivity extends Activity {
                 FrameLayout.LayoutParams.MATCH_PARENT
         ));
         setContentView(root);
-        webView.loadUrl("https://" + APP_HOST + "/index.html");
+        webView.loadUrl(home(getIntent()));
 
         // Android 13+ (and always with targetSdk 36) routes back through
         // OnBackInvokedDispatcher; onBackPressed is no longer called there.
@@ -188,6 +188,13 @@ public class MainActivity extends Activity {
             getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
                     OnBackInvokedDispatcher.PRIORITY_DEFAULT, backCallback);
         }
+    }
+
+    /** Grom's page, with the code of a scanned sync QR code (grom://sync/CODE) if the app was opened by one. */
+    private static String home(Intent intent) {
+        Uri link = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : null;
+        String code = link == null || link.getLastPathSegment() == null ? "" : link.getLastPathSegment().replaceAll("[^0-9A-Z-]", "");
+        return "https://" + APP_HOST + "/index.html" + (code.isEmpty() ? "" : "#sync=" + code);
     }
 
     /** Sign in with publik, picked on Grom's first screen. Grom opens again after it, signed in or not. */
@@ -439,6 +446,10 @@ public class MainActivity extends Activity {
     @Override
     protected void onNewIntent(Intent intent) {
         super.onNewIntent(intent);
+        if (Intent.ACTION_VIEW.equals(intent.getAction())) {
+            webView.loadUrl(home(intent)); // only what follows # differs: the page and the music stay
+            return;
+        }
         if (!ACTION_INSTALL_STATUS.equals(intent.getAction())) return;
         int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
         if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {

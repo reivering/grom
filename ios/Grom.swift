@@ -34,6 +34,12 @@ enum LocalBackend {
             }
             .preferredColorScheme(.dark)
             .task { if ProcessInfo.processInfo.environment["PUBLIK_SELF_TEST"] != nil { print(await Publik.selfTest()); exit(0) } }
+            // The page behind the sync QR code (sync/worker.js) opens grom://sync/CODE. Only what follows # differs from
+            // the page that is open: it and the music stay.
+            .onOpenURL { url in
+                let code = url.lastPathComponent.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+                if let link = URL(string: "grom://localhost/index.html#sync=\(code)") { gate.web?.load(URLRequest(url: link)) }
+            }
             .onChange(of: phase) { if $0 == .active { LocalBackend.resume() } }
         }
     }
@@ -44,6 +50,7 @@ enum LocalBackend {
     @Published var isOpen = false
     @Published var screen: Publik.Screen?
     @Published var signInURL: URL?
+    weak var web: WKWebView?
     private var run: Task<Void, Never>?
     private var opened = false // the sign-in page has been shown
     private var pick: CheckedContinuation<String?, Never>?
@@ -150,6 +157,7 @@ struct GromWebView: UIViewRepresentable {
         view.scrollView.contentInsetAdjustmentBehavior = .never // SwiftUI already keeps it inside the safe area
         view.navigationDelegate = context.coordinator
         view.uiDelegate = context.coordinator
+        gate.web = view
         view.load(Self.home)
         return view
     }

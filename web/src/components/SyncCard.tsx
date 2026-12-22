@@ -1,7 +1,9 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useState } from 'react';
 import { RefreshCw, Server } from 'lucide-react';
+import qrcode from 'qrcode-generator';
 import type { SyncAction } from '../api';
 import { useLibrary } from '../context/LibraryContext';
+import { forgetScannedCode, onScannedCode, scannedCode } from '../lib/syncLink';
 
 const BUTTON =
   'h-9 px-4 rounded-full bg-white/10 hover:bg-white/15 disabled:opacity-50 text-white text-[13px] font-medium transition-colors inline-flex items-center gap-2';
@@ -11,6 +13,24 @@ export const SyncCard: React.FC<{ onUseServer: () => void }> = ({ onUseServer })
   const { sync, syncNow } = useLibrary();
   const [busy, setBusy] = useState(false);
   const [typed, setTyped] = useState('');
+  useEffect(
+    () =>
+      onScannedCode(() => {
+        setTyped(scannedCode());
+        forgetScannedCode();
+      }),
+    []
+  );
+  const scanned = typed !== '' && typed !== sync?.code;
+
+  const link = sync?.link;
+  const qr = useMemo(() => {
+    if (!link) return null;
+    const code = qrcode(0, 'M');
+    code.addData(link);
+    code.make();
+    return code.createDataURL(6, 24);
+  }, [link]);
 
   const run = async (action: SyncAction) => {
     setBusy(true);
@@ -29,9 +49,10 @@ export const SyncCard: React.FC<{ onUseServer: () => void }> = ({ onUseServer })
       {sync?.code ? (
         <>
           <p className="text-[13px] text-[#a7a7a7] mb-3">
-            Type this code in Settings on your other device. Anyone who has it can see and change your
+            Point your phone's camera at the QR code, or type the code in Settings on your other device. Anyone who has it can see and change your
             playlists and likes. Downloads and recently played songs stay on each device.
           </p>
+          {qr && <img src={qr} alt="QR code with your sync code" className="w-44 h-44 rounded-lg mb-3 [image-rendering:pixelated]" />}
           <p className="text-[18px] font-semibold text-white tracking-wider select-all mb-3">{sync.code}</p>
         </>
       ) : (
@@ -46,7 +67,7 @@ export const SyncCard: React.FC<{ onUseServer: () => void }> = ({ onUseServer })
         {sync?.error ?? (sync?.code ? 'Everything is synced' : '')}
       </p>
 
-      {sync?.available && !sync.code && (
+      {sync?.available && (!sync.code || scanned) && (
         <form
           className="flex flex-wrap gap-2 mb-4"
           onSubmit={(e) => {

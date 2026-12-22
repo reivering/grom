@@ -88,7 +88,10 @@ pub async fn sync(
             None => (saved, Err("A sync code has 20 letters and numbers".into())),
         },
     };
-    let mut answer = json!({ "available": true, "code": code.map(|c| show_code(&c)) });
+    let code = code.map(|c| show_code(&c));
+    // For the QR code: a page that opens the app. What follows # never reaches the server.
+    let link = code.as_ref().map(|c| format!("{server}/link#{c}"));
+    let mut answer = json!({ "available": true, "code": code, "link": link });
     match result {
         Ok(changed) => answer["changed"] = json!(changed),
         Err(error) => answer["error"] = json!(error),
