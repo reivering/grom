@@ -221,10 +221,12 @@ jobs:
         with:
           targets: aarch64-apple-ios
 
-      # The iPhone app stays at 0.3.1 until syncing is tested on it.
-      - name: Keep the last iPhone app
-        run: gh release download v0.3.1 -p grom-ios.ipa -p altstore.json -D dist-release
-        env: { GH_TOKEN: "${{ github.token }}" }
+      - name: Build unsigned IPA
+        run: |
+          ./ios/build-ipa.sh
+          mkdir -p dist-release
+          cp ios/Grom.ipa dist-release/grom-ios.ipa
+          python3 ios/altstore.py dist-release/grom-ios.ipa > dist-release/altstore.json
 
       - uses: actions/upload-artifact@v4
         with:
