@@ -13,7 +13,7 @@ interface LocalFilesViewProps {
 
 export const LocalFilesView: React.FC<LocalFilesViewProps> = ({ onNavigate, onBack }) => {
   const { tracks, loading } = useDeviceTracks();
-  const { playList } = usePlayer();
+  const { playList, shuffle, toggleShuffle } = usePlayer();
   const fileRef = useRef<HTMLInputElement | null>(null);
   const folderRef = useRef<HTMLInputElement | null>(null);
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null);
@@ -73,12 +73,14 @@ export const LocalFilesView: React.FC<LocalFilesViewProps> = ({ onNavigate, onBa
           </button>
           <div className="flex-1" />
           <button
-            onClick={() => playList(tracks, 0, true)}
+            onClick={() => (shuffle ? toggleShuffle() : playList(tracks, 0, true))}
             disabled={tracks.length === 0}
-            className="p-2 text-white/80 disabled:opacity-30"
+            className={`relative p-2 flex justify-center disabled:opacity-30 ${shuffle ? 'text-white' : 'text-white/60'}`}
             aria-label="Shuffle"
+            aria-pressed={shuffle}
           >
             <Shuffle size={22} />
+            {shuffle && <span className="absolute bottom-0 w-1 h-1 rounded-full bg-white" />}
           </button>
           <button
             onClick={() => playList(tracks, 0, false)}

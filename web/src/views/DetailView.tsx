@@ -42,7 +42,7 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
     toggleSaveAlbum,
     toggleSaveArtist,
   } = useLibrary();
-  const { playList, startRadio } = usePlayer();
+  const { playList, startRadio, shuffle, toggleShuffle, radioFrom } = usePlayer();
   const { tracks: downloadedTracks } = useDownloadedTracks();
 
   const [loading, setLoading] = useState(false);
@@ -193,6 +193,9 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
   const savedAlbum = view.kind === 'album' && resource ? isAlbumSaved(resource.id) : false;
   const savedArtist = view.kind === 'artist' && resource ? isArtistSaved(resource.id) : false;
 
+  const pageKey = view.kind === 'mix' ? `mix:${view.mix.title}` : 'id' in view ? `${view.kind}:${view.id}` : view.kind;
+  const radioOn = radioFrom === pageKey;
+
   const handleRemoveTrack = async (trackId: string) => {
     if (view.kind !== 'playlist' || !playlist) return;
     await removeTrackFromPlaylist(playlist.id, trackId);
@@ -324,20 +327,23 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
             )}
             <div className="flex-1" />
             <button
-              onClick={() => startRadio(tracks)}
+              onClick={() => startRadio(tracks, pageKey)}
               disabled={tracks.length === 0}
-              className="w-11 h-11 flex items-center justify-center text-[#a7a7a7] disabled:opacity-30"
-              aria-label="Start radio"
+              className={`relative w-11 h-11 flex items-center justify-center disabled:opacity-30 ${radioOn ? 'text-white' : 'text-[#a7a7a7]'}`}
+              aria-label={radioOn ? 'Radio playing, start a new one' : 'Start radio'}
             >
               <Radio size={24} />
+              {radioOn && <span className="absolute bottom-1 w-1 h-1 rounded-full bg-white" />}
             </button>
             <button
-              onClick={() => playList(tracks, 0, true)}
+              onClick={() => (shuffle ? toggleShuffle() : playList(tracks, 0, true))}
               disabled={tracks.length === 0}
-              className="w-11 h-11 flex items-center justify-center text-[#a7a7a7] disabled:opacity-30"
-              aria-label="Shuffle play"
+              className={`relative w-11 h-11 flex items-center justify-center disabled:opacity-30 ${shuffle ? 'text-white' : 'text-[#a7a7a7]'}`}
+              aria-label="Shuffle"
+              aria-pressed={shuffle}
             >
               <Shuffle size={24} />
+              {shuffle && <span className="absolute bottom-1 w-1 h-1 rounded-full bg-white" />}
             </button>
             <button
               onClick={() => playList(tracks, 0, false)}
@@ -397,18 +403,20 @@ export const DetailView: React.FC<DetailViewProps> = ({ view, onNavigate, onBack
             </button>
 
             <button
-              onClick={() => playList(tracks, 0, true)}
+              onClick={() => (shuffle ? toggleShuffle() : playList(tracks, 0, true))}
               disabled={tracks.length === 0}
-              className="inline-flex items-center gap-2 border border-white/20 text-white text-[13px] font-medium px-4 py-2 rounded-full hover:border-white/50 disabled:opacity-30 transition-colors"
+              className={`inline-flex items-center gap-2 border text-white text-[13px] font-medium px-4 py-2 rounded-full disabled:opacity-30 transition-colors ${shuffle ? 'border-white bg-white/20' : 'border-white/20 hover:border-white/50'}`}
+              aria-pressed={shuffle}
             >
               <Shuffle size={14} />
               <span>Shuffle</span>
             </button>
 
             <button
-              onClick={() => startRadio(tracks)}
+              onClick={() => startRadio(tracks, pageKey)}
               disabled={tracks.length === 0}
-              className="inline-flex items-center gap-2 border border-white/20 text-white text-[13px] font-medium px-4 py-2 rounded-full hover:border-white/50 disabled:opacity-30 transition-colors"
+              className={`inline-flex items-center gap-2 border text-white text-[13px] font-medium px-4 py-2 rounded-full disabled:opacity-30 transition-colors ${radioOn ? 'border-white bg-white/20' : 'border-white/20 hover:border-white/50'}`}
+              aria-label={radioOn ? 'Radio playing, start a new one' : 'Radio'}
             >
               <Radio size={14} />
               <span>Radio</span>

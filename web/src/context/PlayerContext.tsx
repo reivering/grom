@@ -19,6 +19,8 @@ interface PlayerContextValue {
   volume: number;
   muted: boolean;
   shuffle: boolean;
+  /** Page whose radio is playing, e.g. `playlist:<id>`, so its button can show it. */
+  radioFrom: string | null;
   repeat: RepeatMode;
   autoplay: boolean;
   isFetchingAutoplay: boolean;
@@ -38,7 +40,7 @@ interface PlayerContextValue {
   enqueue: (track: Track) => void;
   playNext: (track: Track) => void;
   /** Radio from one song, or from a playlist/album: plays now, followed by songs that sound like it. */
-  startRadio: (seed: Track | Track[]) => void;
+  startRadio: (seed: Track | Track[], from?: string) => void;
   removeFromQueue: (index: number) => void;
   moveInQueue: (from: number, to: number) => void;
   jumpToQueueIndex: (index: number) => void;
@@ -123,6 +125,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   });
   const [muted, setMuted] = useState(false);
   const [shuffle, setShuffle] = useState(false);
+  const [radioFrom, setRadioFrom] = useState<string | null>(null);
   // Queue order before shuffle was turned on, restored when it's turned off.
   const unshuffledRef = useRef<Track[] | null>(null);
   const [repeat, setRepeat] = useState<RepeatMode>('off');
@@ -670,6 +673,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const playTrack = useCallback(
     (track: Track, list?: Track[], index?: number) => {
+      setRadioFrom(null);
       const nextQueue = list && list.length > 0 ? list : [track];
       const nextIdx =
         typeof index === 'number' && index >= 0 && index < nextQueue.length
@@ -694,6 +698,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const playList = useCallback(
     (tracks: Track[], startIndex = 0, shuffleIt = false) => {
       if (tracks.length === 0) return;
+      setRadioFrom(null);
       let nextQueue = [...tracks];
       let idx = Math.max(0, Math.min(startIndex, nextQueue.length - 1));
       unshuffledRef.current = null;
@@ -711,13 +716,14 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const startRadio = useCallback(
-    (seed: Track | Track[]) => {
+    (seed: Track | Track[], from?: string) => {
       const source = Array.isArray(seed) ? seed : [seed];
       // A list seeds from up to 5 of its songs, so the radio covers the whole playlist's sound.
       const seeds = Array.isArray(seed) ? shuffled(seed).slice(0, 5) : [seed];
       if (seeds.length === 0) return;
       unshuffledRef.current = null;
       setShuffle(false);
+      setRadioFrom(from ?? null);
       setQueue([seeds[0]]);
       setCurrentIndex(0);
       loadAndPlay(seeds[0]);
@@ -921,6 +927,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       volume,
       muted,
       shuffle,
+      radioFrom,
       repeat,
       autoplay,
       isFetchingAutoplay,
@@ -954,6 +961,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       volume,
       muted,
       shuffle,
+      radioFrom,
       repeat,
       autoplay,
       isFetchingAutoplay,

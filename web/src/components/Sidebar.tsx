@@ -103,7 +103,7 @@ export const Sidebar: React.FC<SidebarProps> = ({
     } else if (t.kind === 'artist') {
       items.push({ label: 'Unfollow', icon: CircleMinus, onSelect: () => void toggleSaveArtist(t.item) });
     }
-    items.push('divider', { label: radioLabel, icon: Radio, onSelect: withTracks(t, (tr) => startRadio(tr)) });
+    items.push('divider', { label: radioLabel, icon: Radio, onSelect: withTracks(t, (tr) => startRadio(tr, t.kind === 'liked' ? 'liked' : `${t.kind}:${t.item.id}`)) });
     const link = t.kind === 'playlist' || t.kind === 'album' ? t.item.external_url : null;
     if (link) {
       items.push({ label: 'Copy link', icon: Link, onSelect: () => copyText(link) });
