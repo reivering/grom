@@ -6,7 +6,8 @@
 //   3. when usesAI: uses the publik account for AI, with no pay screen (setChoice changes it);
 //   4. starts usage counting: app_opened now, active_session every 30 minutes (POST /api/v1/telemetry).
 // iPhone changes from publik.swift.md: os "ios", "Tap", no plan page or terminal UI, and an install that has
-// signed in once still opens offline (as in publik.rn.md), so downloaded music plays without internet.
+// signed in once still opens offline (as in publik.rn.md), so downloaded music plays without internet. The key's folder
+// stays out of backups, which others may read and which would make two phones one install.
 // Cancelling the task of ensureSignedIn is the way back out of it.
 import Foundation
 
@@ -61,12 +62,23 @@ enum Publik {
     static var credentialURL: URL { publikDir.appendingPathComponent("apps/\(appSlug).json") }
 
     static func readCredential() -> Credential? {
-        guard let data = try? Data(contentsOf: credentialURL), let c = try? JSONDecoder().decode(Credential.self, from: data), c.key.hasPrefix("pk_") else { return nil }
+        guard let data = try? Data(contentsOf: credentialURL), let c = try? JSONDecoder().decode(Credential.self, from: data), isKey(c.key) else { return nil }
         return c
     }
+    /// Whether this can be a publik key and nothing more: it goes into a header.
+    private static func isKey(_ key: String) -> Bool { key.range(of: "^pk_[A-Za-z0-9_.-]{1,500}\\z", options: .regularExpression) != nil }
+    /// Leaves the key's folder, and so every file in it, out of iPhone backups. Grom also calls it at its start, for keys
+    /// from before it did this.
+    static func keepOutOfBackups() throws {
+        var folder = credentialURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try folder.setResourceValues(values)
+    }
     private static func write(_ c: Credential?) throws {
-        try FileManager.default.createDirectory(at: credentialURL.deletingLastPathComponent(), withIntermediateDirectories: true)
-        try (c.map { try JSONEncoder().encode($0) } ?? Data("{}".utf8)).write(to: credentialURL, options: .atomic)
+        try keepOutOfBackups()
+        try (c.map { try JSONEncoder().encode($0) } ?? Data("{}".utf8)).write(to: credentialURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
         try FileManager.default.setAttributes([.posixPermissions: 0o600], ofItemAtPath: credentialURL.path)
     }
     /// Forgets this phone's key, which also stops usage counting. The next sign-in gets a new one, for any account.
@@ -105,7 +117,7 @@ enum Publik {
             if let arch { fields["arch"] = arch }
             let (status, body) = try await request("POST", "\(origin)/api/v1/installs", body: fields)
             let error = body["error"] as? [String: Any]
-            if status == 200 || status == 201, let key = (body["key"] as? String) ?? (status == 200 ? prior?.key : nil) {
+            if status == 200 || status == 201, let key = (body["key"] as? String) ?? (status == 200 ? prior?.key : nil), isKey(key) {
                 let c = Credential(key: key, base_url: body["base_url"] as? String ?? defaultBaseURL, install_id: body["install_id"] as? String ?? installID,
                                    claim_url: body["claim_url"] as? String, embed_url: body["embed_url"] as? String, choice: prior?.choice, claimed: prior?.claimed)
                 try write(c) // the key reaches disk before anything else sees it

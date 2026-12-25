@@ -9,8 +9,17 @@ import {
   Loader2,
   Play,
   Server,
+  ShieldAlert,
 } from 'lucide-react';
-import { api, isNativeApp, getRecentServers } from '../api';
+import {
+  acceptPlain,
+  api,
+  getRecentServers,
+  isNativeApp,
+  isPlainAccepted,
+  isReadableByOthers,
+  MIN_PASSWORD,
+} from '../api';
 import { useAuth } from '../context/AuthContext';
 import { parseMusicCsv } from '../lib/csv';
 
@@ -26,6 +35,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
   const {
     user,
     hasUsers,
+    needsSetupCode,
     serverUrl,
     needsServer,
     playLocally,
@@ -60,6 +70,9 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
   const [name, setName] = useState('');
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
+  const [setupCode, setSetupCode] = useState('');
+  // Accepted for this address, so another one asks again.
+  const [plainOk, setPlainOk] = useState<string | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
 
@@ -102,7 +115,7 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
     setSubmitting(true);
     try {
       if (mode === 'register') {
-        await register(name, email, password);
+        await register(name, email, password, setupCode);
         setStep('import');
       } else {
         const loggedIn = await login(email, password);
@@ -200,6 +213,30 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
     }
     onFinished();
   };
+
+  const warnPlain = isReadableByOthers(serverUrl) && !isPlainAccepted(serverUrl) && plainOk !== serverUrl;
+
+  /** Which server this is, with a way to another one. */
+  const serverPill = (
+    <div className="flex items-center justify-between gap-2 mb-5 px-3 py-2 rounded-md border border-white/10 bg-[#0a0a0a]">
+      <div className="flex items-center gap-2 min-w-0">
+        <Server size={13} className="text-[#8e8e8e] shrink-0" />
+        <span className="text-[12px] text-white/80 truncate">
+          {serverUrl || window.location.origin}
+        </span>
+      </div>
+      <button
+        type="button"
+        onClick={() => {
+          disconnectServer();
+          setStep('server');
+        }}
+        className="text-[11px] font-medium text-[#8e8e8e] hover:text-white shrink-0 transition-colors"
+      >
+        Change
+      </button>
+    </div>
+  );
 
   return (
     <div className="h-screen w-screen bg-black text-white flex flex-col items-center justify-center px-6 select-none overflow-y-auto">
@@ -377,27 +414,36 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
               </div>
             )}
           </div>
+        ) : step === 'auth' && warnPlain ? (
+          <div role="alert">
+            {serverPill}
+
+            <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-3 flex items-center gap-2.5">
+              <ShieldAlert size={26} className="shrink-0 text-amber-400" />
+              This connection isn't encrypted
+            </h1>
+            <p className="text-[13px] text-[#a3a3a3] mb-3">
+              The address starts with http://, so anyone on the same network, or on the way to the
+              server, can read your password and use your account.
+            </p>
+            <p className="text-[13px] text-[#a3a3a3] mb-7">
+              Go on only over Tailscale, which encrypts it for you, or at home where you trust
+              everyone on the Wi-Fi. Otherwise ask whoever runs the server for an https:// address.
+            </p>
+            <button
+              type="button"
+              onClick={() => {
+                acceptPlain(serverUrl);
+                setPlainOk(serverUrl);
+              }}
+              className="w-full border border-white/25 font-semibold text-[14px] py-2.5 rounded-full hover:border-white/60 transition-colors"
+            >
+              Continue without encryption
+            </button>
+          </div>
         ) : step === 'auth' ? (
           <div>
-            {/* Connected server pill with Change button */}
-            <div className="flex items-center justify-between gap-2 mb-5 px-3 py-2 rounded-md border border-white/10 bg-[#0a0a0a]">
-              <div className="flex items-center gap-2 min-w-0">
-                <Server size={13} className="text-[#8e8e8e] shrink-0" />
-                <span className="text-[12px] text-white/80 truncate">
-                  {serverUrl || window.location.origin}
-                </span>
-              </div>
-              <button
-                type="button"
-                onClick={() => {
-                  disconnectServer();
-                  setStep('server');
-                }}
-                className="text-[11px] font-medium text-[#8e8e8e] hover:text-white shrink-0 transition-colors"
-              >
-                Change
-              </button>
-            </div>
+            {serverPill}
 
             <h1 className="text-[28px] font-bold tracking-tight leading-tight mb-2">
               {mode === 'register' ? 'Set up your server' : 'Welcome back'}
@@ -409,6 +455,33 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
             </p>
 
             <form onSubmit={handleAuthSubmit} className="flex flex-col gap-4">
+              {mode === 'register' && needsSetupCode && (
+                <div>
+                  <label
+                    htmlFor="setup-code"
+                    className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5"
+                  >
+                    Setup code
+                  </label>
+                  <input
+                    id="setup-code"
+                    type="text"
+                    required
+                    value={setupCode}
+                    onChange={(e) => setSetupCode(e.target.value)}
+                    placeholder="ABCD-EFGH-JKMN"
+                    autoFocus
+                    autoCapitalize="characters"
+                    autoComplete="off"
+                    spellCheck={false}
+                    className="w-full bg-[#0a0a0a] border border-white/15 rounded-md px-3.5 py-2.5 text-[14px] text-white placeholder-[#555] focus:outline-none focus:border-white/50"
+                  />
+                  <p className="text-[12px] text-[#8e8e8e] mt-1.5">
+                    Your server printed it when it started. It shows that this server is yours.
+                  </p>
+                </div>
+              )}
+
               {mode === 'register' && (
                 <div>
                   <label className="block text-[11px] uppercase tracking-wider text-[#8e8e8e] mb-1.5">
@@ -417,10 +490,11 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
                   <input
                     type="text"
                     required
+                    maxLength={80}
                     value={name}
                     onChange={(e) => setName(e.target.value)}
                     placeholder="Cyril"
-                    autoFocus
+                    autoFocus={!needsSetupCode}
                     className="w-full bg-[#0a0a0a] border border-white/15 rounded-md px-3.5 py-2.5 text-[14px] text-white placeholder-[#555] focus:outline-none focus:border-white/50"
                   />
                 </div>
@@ -448,10 +522,10 @@ export const OnboardingView: React.FC<OnboardingViewProps> = ({ onFinished }) =>
                 <input
                   type="password"
                   required
-                  minLength={6}
+                  minLength={mode === 'register' ? MIN_PASSWORD : undefined}
                   value={password}
                   onChange={(e) => setPassword(e.target.value)}
-                  placeholder="At least 6 characters"
+                  placeholder={mode === 'register' ? `At least ${MIN_PASSWORD} characters` : 'Your password'}
                   className="w-full bg-[#0a0a0a] border border-white/15 rounded-md px-3.5 py-2.5 text-[14px] text-white placeholder-[#555] focus:outline-none focus:border-white/50"
                 />
               </div>

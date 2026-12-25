@@ -390,15 +390,16 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   );
 
   const fetchSimilarForQueue = useCallback(async (seed: Track, existingQueue: Track[]): Promise<Track[]> => {
-    if (autoplayFetchingRef.current) return [];
+    if (autoplayFetchingRef.current || isDeviceTrack(seed)) return [];
     autoplayFetchingRef.current = true;
     setIsFetchingAutoplay(true);
     try {
+      const known = existingQueue.filter((t) => !isDeviceTrack(t));
       const similar = await api.getAutoplay({
         artist: seed.artist,
         title: seed.title,
-        exclude_ids: existingQueue.map((t) => t.id),
-        exclude_titles: existingQueue.map((t) => t.title),
+        exclude_ids: known.map((t) => t.id),
+        exclude_titles: known.map((t) => t.title),
         limit: 8,
       });
       if (similar.length > 0) {
@@ -601,11 +602,12 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   // MediaSession integration
   useEffect(() => {
     if (!('mediaSession' in navigator) || !currentTrack) return;
+    const cover = getTrackCoverUrl(currentTrack);
     navigator.mediaSession.metadata = new MediaMetadata({
       title: currentTrack.title,
       artist: currentTrack.artist,
       album: currentTrack.album ?? '',
-      artwork: currentTrack.cover_url ? [{ src: currentTrack.cover_url, sizes: '512x512' }] : [],
+      artwork: cover ? [{ src: new URL(cover, window.location.href).href, sizes: '512x512' }] : [],
     });
     navigator.mediaSession.setActionHandler('play', () => {
       wantPlayRef.current = true;
@@ -717,9 +719,9 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
 
   const startRadio = useCallback(
     (seed: Track | Track[], from?: string) => {
-      const source = Array.isArray(seed) ? seed : [seed];
+      const source = (Array.isArray(seed) ? seed : [seed]).filter((t) => !isDeviceTrack(t));
       // A list seeds from up to 5 of its songs, so the radio covers the whole playlist's sound.
-      const seeds = Array.isArray(seed) ? shuffled(seed).slice(0, 5) : [seed];
+      const seeds = shuffled(source).slice(0, 5);
       if (seeds.length === 0) return;
       unshuffledRef.current = null;
       setShuffle(false);

@@ -1,6 +1,6 @@
 import React, { useCallback, useEffect, useState } from 'react';
 import { KeyRound, Loader2, Shield, Trash2, UserPlus, X } from 'lucide-react';
-import { api } from '../api';
+import { api, MIN_PASSWORD } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useBackLayer } from '../lib/backStack';
 import type { AuthUser } from '../types';
@@ -152,10 +152,10 @@ export const UsersModal: React.FC<{ open: boolean; onClose: () => void }> = ({ o
                     autoComplete="new-password"
                     value={newPassword}
                     onChange={(e) => setNewPassword(e.target.value)}
-                    placeholder="New password (6+ characters)"
+                    placeholder={`New password (${MIN_PASSWORD}+ characters)`}
                     aria-label={`New password for ${u.name}`}
                     className={inputClass}
-                    minLength={6}
+                    minLength={MIN_PASSWORD}
                     required
                     autoFocus
                   />
@@ -197,10 +197,10 @@ export const UsersModal: React.FC<{ open: boolean; onClose: () => void }> = ({ o
             autoComplete="new-password"
             value={form.password}
             onChange={(e) => setForm({ ...form, password: e.target.value })}
-            placeholder="Password (6+ characters)"
+            placeholder={`Password (${MIN_PASSWORD}+ characters)`}
             aria-label="Password"
             className={inputClass}
-            minLength={6}
+            minLength={MIN_PASSWORD}
             required
           />
           <button

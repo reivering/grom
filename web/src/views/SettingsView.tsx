@@ -26,7 +26,7 @@ import {
   Wifi,
   X,
 } from 'lucide-react';
-import { api, probeServer, setAuthToken } from '../api';
+import { api, MIN_PASSWORD, probeServer, renewMediaToken, setAuthToken } from '../api';
 import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
 import { SyncCard } from '../components/SyncCard';
@@ -90,6 +90,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
   const [displayName, setDisplayName] = useState(library.settings.display_name);
   const [savingName, setSavingName] = useState(false);
   const [nameSaved, setNameSaved] = useState(false);
+  const [nameError, setNameError] = useState<string | null>(null);
 
   const [pwForm, setPwForm] = useState({ current: '', next: '', confirm: '' });
   const [pwBusy, setPwBusy] = useState(false);
@@ -105,10 +106,13 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
     if (!displayName.trim()) return;
     setSavingName(true);
     setNameSaved(false);
+    setNameError(null);
     try {
       await updateDisplayName(displayName.trim());
       setNameSaved(true);
       setTimeout(() => setNameSaved(false), 2500);
+    } catch (err) {
+      setNameError(err instanceof Error ? err.message : 'Could not save the name');
     } finally {
       setSavingName(false);
     }
@@ -118,8 +122,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
     e.preventDefault();
     setPwError(null);
     setPwNotice(null);
-    if (pwForm.next.length < 6) {
-      setPwError('New password must be at least 6 characters.');
+    if (pwForm.next.length < MIN_PASSWORD) {
+      setPwError(`New password must be at least ${MIN_PASSWORD} characters.`);
       return;
     }
     if (pwForm.next !== pwForm.confirm) {
@@ -130,6 +134,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
     try {
       const res = await api.changeOwnPassword(pwForm.current, pwForm.next);
       setAuthToken(res.token);
+      await renewMediaToken();
       setPwForm({ current: '', next: '', confirm: '' });
       setPwNotice('Password updated. Other devices have been signed out.');
     } catch (err) {
@@ -211,7 +216,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
     try {
       const res = await api.clearServerCaches();
       setCacheNotice(
-        `Cleared ${res.stream_entries_cleared} stream cache entries and ${res.discovery_entries_cleared} discovery cache entries.`
+        `Cleared ${res.stream_entries_cleared} stream cache entries, ${res.discovery_entries_cleared} discovery cache entries, ${res.matches_cleared ?? 0} song matches and ${res.covers_cleared ?? 0} covers.`
       );
       await loadOverview();
     } catch (err) {
@@ -543,6 +548,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
                       )}
                     </button>
                   </div>
+                  {nameError && <p className="text-[13px] text-red-400 mt-1.5">{nameError}</p>}
                   <p className="text-[12px] text-[#666] mt-1.5">
                     Shown in greetings and on song notes you leave.
                   </p>
@@ -577,8 +583,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
                       autoComplete="new-password"
                       value={pwForm.next}
                       onChange={(e) => setPwForm({ ...pwForm, next: e.target.value })}
-                      placeholder="New password (6+ characters)"
-                      minLength={6}
+                      placeholder={`New password (${MIN_PASSWORD}+ characters)`}
+                      minLength={MIN_PASSWORD}
                       className={inputClass}
                       required
                     />
@@ -588,7 +594,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
                       value={pwForm.confirm}
                       onChange={(e) => setPwForm({ ...pwForm, confirm: e.target.value })}
                       placeholder="Confirm new password"
-                      minLength={6}
+                      minLength={MIN_PASSWORD}
                       className={inputClass}
                       required
                     />
@@ -612,7 +618,7 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
                   <p className="text-[13px] text-[#8e8e8e]">
                     {isLocal
                       ? 'Your library and downloads stay on this device.'
-                      : 'End your current session on this device.'}
+                      : 'End your session on this device. Downloads stay here for when you sign in again; nobody else who signs in sees them. To remove them, clear them under Server & Storage first.'}
                   </p>
                 </div>
                 <button
@@ -992,9 +998,9 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
                       autoComplete="new-password"
                       value={addForm.password}
                       onChange={(e) => setAddForm({ ...addForm, password: e.target.value })}
-                      placeholder="Password (6+ chars)"
+                      placeholder={`Password (${MIN_PASSWORD}+ chars)`}
                       aria-label="Password"
-                      minLength={6}
+                      minLength={MIN_PASSWORD}
                       className={inputClass}
                       required
                     />
@@ -1205,8 +1211,8 @@ export const SettingsView: React.FC<SettingsViewProps> = ({ initialTab, onNaviga
                             autoComplete="new-password"
                             value={resetPasswordInput}
                             onChange={(e) => setResetPasswordInput(e.target.value)}
-                            placeholder={`New password for ${u.name} (6+ characters)`}
-                            minLength={6}
+                            placeholder={`New password for ${u.name} (${MIN_PASSWORD}+ characters)`}
+                            minLength={MIN_PASSWORD}
                             className={inputClass}
                             required
                             autoFocus

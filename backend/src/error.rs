@@ -48,6 +48,7 @@ impl IntoResponse for AppError {
 
 impl From<reqwest::Error> for AppError {
     fn from(err: reqwest::Error) -> Self {
-        AppError::Upstream(err.to_string())
+        // Without the address: links to audio are signed for this server.
+        AppError::Upstream(err.without_url().to_string())
     }
 }

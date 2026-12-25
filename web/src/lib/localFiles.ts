@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from 'react';
 import type { Track } from '../types';
+import { pictureOnly, pictureUrl } from './covers';
 
 const DB_NAME = 'grom-device-library';
 const STORE = 'files';
@@ -64,7 +65,7 @@ function coverUrlFor(f: StoredFile): string | null {
   if (!f.cover) return null;
   let u = coverUrls.get(f.id);
   if (!u) {
-    u = URL.createObjectURL(f.cover);
+    u = pictureUrl(f.cover);
     coverUrls.set(f.id, u);
   }
   return u;
@@ -124,7 +125,7 @@ export async function addDeviceFiles(
       const entry: StoredFile = {
         id: `device:${crypto.randomUUID ? crypto.randomUUID() : `${Date.now()}-${Math.random()}`}`,
         blob: file,
-        cover: meta.cover ?? null,
+        cover: await pictureOnly(meta.cover),
         title: meta.title || fromName.title,
         artist: meta.artist || fromName.artist || 'Unknown Artist',
         album: meta.album ?? null,
@@ -258,16 +259,9 @@ function parseId3(b: Uint8Array): Tags {
     else if ((id === 'APIC' || id === 'PIC') && !tags.cover && end - start === size) {
       const enc = data[0];
       let q = 1;
-      let mime = 'image/jpeg';
-      if (id === 'APIC') {
-        const z = data.indexOf(0, q);
-        mime = String.fromCharCode(...data.subarray(q, z)) || 'image/jpeg';
-        q = z + 1;
-      } else {
-        const fmt = String.fromCharCode(...data.subarray(q, q + 3));
-        mime = fmt.toUpperCase() === 'PNG' ? 'image/png' : 'image/jpeg';
-        q += 3;
-      }
+      // The type it claims is skipped: pictureOnly looks at the picture itself.
+      if (id === 'APIC') q = data.indexOf(0, q) + 1;
+      else q += 3;
       q += 1; // picture type
       if (enc === 1 || enc === 2) {
         while (q + 1 < data.length && !(data[q] === 0 && data[q + 1] === 0)) q += 2;
@@ -276,8 +270,7 @@ function parseId3(b: Uint8Array): Tags {
         while (q < data.length && data[q] !== 0) q++;
         q += 1;
       }
-      if (!mime.includes('/')) mime = `image/${mime.toLowerCase()}`;
-      tags.cover = new Blob([data.slice(q)], { type: mime });
+      tags.cover = new Blob([data.slice(q)]);
     }
     p = start + size;
   }
@@ -315,15 +308,12 @@ function parseFlac(b: Uint8Array): Tags {
       }
     } else if (type === 6 && !tags.cover) {
       let q = start + 4;
-      const ml = dv.getUint32(q, false);
-      q += 4;
-      const mime = new TextDecoder().decode(b.subarray(q, q + ml)) || 'image/jpeg';
-      q += ml;
+      q += 4 + dv.getUint32(q, false); // the type it claims: see parseId3
       const dl = dv.getUint32(q, false);
       q += 4 + dl + 16;
       const pl = dv.getUint32(q, false);
       q += 4;
-      tags.cover = new Blob([b.slice(q, q + pl)], { type: mime });
+      tags.cover = new Blob([b.slice(q, q + pl)]);
     }
     if (last) break;
     p = start + len;

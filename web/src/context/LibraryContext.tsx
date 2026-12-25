@@ -1,5 +1,6 @@
 import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { autoDownloadKeys, downloadTracks, kvGet, kvSet } from '../lib/downloads';
+import { getOwner } from '../lib/owner';
 import { useAuth } from './AuthContext';
 import { api, type SyncAction, type SyncResult } from '../api';
 import type { LibrarySnapshot, PlaylistDetail, Track } from '../types';
@@ -60,34 +61,38 @@ const LibraryContext = createContext<LibraryContextValue | null>(null);
 
 export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
   const [library, setLibrary] = useState<LibrarySnapshot>(EMPTY_LIBRARY);
-  const { user, isLocal } = useAuth();
-  const cacheKey = `library:${user?.id ?? ''}`;
+  const { isLocal } = useAuth();
   const [loading, setLoading] = useState(true);
 
   // Show the copy saved on this device right away; the server's answer replaces it.
   useEffect(() => {
-    void kvGet<LibrarySnapshot>(cacheKey).then((cached) => {
+    void kvGet<LibrarySnapshot>('library').then((cached) => {
       if (cached) setLibrary((prev) => (prev === EMPTY_LIBRARY ? cached : prev));
     });
-  }, [cacheKey]);
+  }, []);
 
   const refresh = useCallback(async () => {
+    const owner = getOwner();
     try {
       const snap = await api.getLibrary();
+      if (getOwner() !== owner) return; // signed out meanwhile
       setLibrary(snap);
-      void kvSet(cacheKey, snap);
+      void kvSet('library', snap);
     } catch (err) {
       console.error('Failed to load library:', err);
       // Offline: show the library as it was last time, so downloads are reachable.
-      const cached = await kvGet<LibrarySnapshot>(cacheKey);
+      const cached = await kvGet<LibrarySnapshot>('library');
       if (cached) setLibrary((prev) => (prev === EMPTY_LIBRARY ? cached : prev));
     } finally {
       setLoading(false);
     }
-  }, [cacheKey]);
+  }, []);
 
+  // Also when the connection is back.
   useEffect(() => {
-    refresh();
+    void refresh();
+    window.addEventListener('online', refresh);
+    return () => window.removeEventListener('online', refresh);
   }, [refresh]);
 
   const [sync, setSync] = useState<SyncResult | null>(null);
@@ -133,12 +138,13 @@ export const LibraryProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const seenCounts = useRef(new Map<string, number>());
   useEffect(() => {
     const keys = autoDownloadKeys();
+    const owner = getOwner();
     if (keys.includes('liked')) void downloadTracks(library.liked_tracks);
     for (const pl of library.playlists) {
       const key = `playlist:${pl.id}`;
       if (!keys.includes(key) || seenCounts.current.get(key) === pl.track_count) continue;
       seenCounts.current.set(key, pl.track_count);
-      void api.getPlaylist(pl.id).then((d) => downloadTracks(d.tracks)).catch(() => seenCounts.current.delete(key));
+      void api.getPlaylist(pl.id).then((d) => (getOwner() === owner ? downloadTracks(d.tracks) : undefined)).catch(() => seenCounts.current.delete(key));
     }
   }, [library]);
 

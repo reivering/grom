@@ -1,33 +1,43 @@
 mod config;
 mod db;
 mod error;
+mod limits;
 mod models;
 mod providers;
 mod routes;
+mod secret;
+mod server;
 mod sync;
 
 use axum::{
     Router,
     extract::DefaultBodyLimit,
-    http::Method,
+    http::{HeaderValue, Method, StatusCode},
     routing::{delete, get, patch, post, put},
 };
-use std::{collections::HashMap, net::SocketAddr, sync::Arc, time::Instant};
+use std::{
+    collections::HashMap,
+    net::SocketAddr,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 use tokio::sync::RwLock;
 use tower_http::{
-    cors::{AllowHeaders, Any, CorsLayer},
+    cors::{AllowHeaders, CorsLayer},
     services::{ServeDir, ServeFile},
+    timeout::TimeoutLayer,
     trace::TraceLayer,
 };
 
 use crate::{
     config::Config,
     db::Database,
+    limits::Limits,
     providers::{
         deezer::DeezerClient, innertube::InnerTubeClient, spotify::SpotifyResolver,
         ytdlp::YtDlpProvider,
     },
-    routes::{discovery::CachedDiscovery, stream::CachedStream},
+    routes::{discovery::CachedDiscovery, stream::{CachedStream, FailedLookups}},
 };
 
 #[derive(Clone)]
@@ -43,7 +53,11 @@ pub struct AppState {
     /// Per-track lock so a preresolve and the stream request for the same song share
     /// one upstream lookup instead of racing two.
     pub resolve_locks: Arc<std::sync::Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>>,
+    pub failed_lookups: FailedLookups,
     pub discovery_cache: Arc<RwLock<HashMap<String, CachedDiscovery>>>,
+    pub limits: Arc<Limits>,
+    /// What creating the first account takes, on a server that has none yet.
+    pub setup_code: Option<Arc<str>>,
     pub started_at: Instant,
 }
 
@@ -51,40 +65,44 @@ pub struct AppState {
 struct Local {
     addr: SocketAddr,
     token: String,
+    seen: server::Seen,
     runtime: tokio::runtime::Runtime,
 }
 
 /// Starts the built-in backend once per app run and returns `{"url", "token"}` for the web UI.
-/// Call it again when the app comes back to the front: iOS closes the sockets of a suspended app,
-/// and then this opens the same address again, so the page keeps working.
+/// Call it again when the app comes back to the front: iOS closes the sockets of a suspended app.
+/// Another app can have taken the port by then, and would be sent the token, so this only keeps an
+/// address that still leads here. Otherwise the answer has a new address and token for the page,
+/// and the old token no longer opens anything.
 pub fn local_backend(db_path: &str) -> Result<String, String> {
     static LOCAL: std::sync::Mutex<Option<Local>> = std::sync::Mutex::new(None);
     let mut local = LOCAL.lock().map_err(|e| e.to_string())?;
-    let timeout = std::time::Duration::from_millis(500);
-    let answers = |l: &Local| std::net::TcpStream::connect_timeout(&l.addr, timeout).is_ok();
-    if !local.as_ref().is_some_and(answers) {
-        let before = local.take().map(|old| {
-            old.runtime.shutdown_timeout(timeout);
-            (old.addr, old.token)
-        });
-        *local = Some(start_local(db_path, before)?);
-    }
+    keep_local(&mut local, db_path)?;
     let Local { addr, token, .. } = local.as_ref().expect("just started");
     Ok(format!(r#"{{"url":"http://{addr}","token":"{token}"}}"#))
 }
 
+fn keep_local(local: &mut Option<Local>, db_path: &str) -> Result<(), String> {
+    if local.as_ref().is_some_and(|l| server::is_ours(l.addr, &l.seen)) {
+        return Ok(());
+    }
+    let old = local.take().map(|old| {
+        old.runtime.shutdown_timeout(Duration::from_millis(500));
+        old.token
+    });
+    *local = Some(start_local(db_path, old)?);
+    Ok(())
+}
+
 /// Reachable from this device only, on a free port, signed in as one local account.
-/// `before`: the address and token to take over from a run whose socket was closed.
-fn start_local(db_path: &str, before: Option<(SocketAddr, String)>) -> Result<Local, String> {
-    let db = Database::open(db_path).map_err(|e| e.to_string())?;
-    let (addr, token) = match before {
-        Some(before) => before,
-        None => (
-            SocketAddr::from(([127, 0, 0, 1], 0)),
-            db.local_session().map_err(|e| e.to_string())?,
-        ),
-    };
-    let listener = std::net::TcpListener::bind(addr).map_err(|e| e.to_string())?;
+/// `old`: the token of a run whose socket was closed.
+fn start_local(db_path: &str, old: Option<String>) -> Result<Local, String> {
+    let db = Database::open_private(db_path).map_err(|e| e.to_string())?;
+    if let Some(old) = old {
+        db.delete_session(&old).map_err(|e| e.to_string())?;
+    }
+    let token = db.local_session().map_err(|e| e.to_string())?;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     listener.set_nonblocking(true).map_err(|e| e.to_string())?;
     let addr = listener.local_addr().map_err(|e| e.to_string())?;
     let config = Config {
@@ -93,11 +111,14 @@ fn start_local(db_path: &str, before: Option<(SocketAddr, String)>) -> Result<Lo
         static_dir: None,
         sync_url: sync::server(),
         db_path: db_path.to_string(),
+        tls: None,
+        trusted_proxies: vec![],
         ..Config::from_env()
     };
     let runtime = tokio::runtime::Runtime::new().map_err(|e| e.to_string())?;
-    runtime.spawn(serve(config, db, listener));
-    Ok(Local { addr, token, runtime })
+    let seen = server::Seen::default();
+    runtime.spawn(serve(config, db, listener, None, seen.clone()));
+    Ok(Local { addr, token, seen, runtime })
 }
 
 /// For the iPhone app: `local_backend` as C. Returns the JSON, or an error text that doesn't
@@ -130,17 +151,72 @@ pub extern "system" fn Java_lol_cyril_grom_MainActivity_localBackend<'a>(
 
 /// The self-hosted server, configured from the environment.
 pub async fn run() {
+    if std::env::var_os("GROM_TLS_CERT").is_some() != std::env::var_os("GROM_TLS_KEY").is_some() {
+        panic!("Set both GROM_TLS_CERT and GROM_TLS_KEY, or neither");
+    }
     let config = Config::from_env();
+    let tls = config.tls.as_ref().map(|(cert, key)| server::tls(cert, key).unwrap_or_else(|e| panic!("{e}")));
     let db = Database::open(&config.db_path).expect("Failed to open SQLite database");
     let addr: SocketAddr = format!("{}:{}", config.host, config.port)
         .parse()
         .expect("Invalid bind address");
     let listener = std::net::TcpListener::bind(addr).expect("Failed to bind TCP listener");
     listener.set_nonblocking(true).expect("Failed to set up TCP listener");
-    serve(config, db, listener).await;
+    if tls.is_none() && !addr.ip().is_loopback() {
+        tracing::warn!(
+            "Passwords and sign-ins travel unencrypted to this address. Use Tailscale, an HTTPS proxy, \
+             or set GROM_TLS_CERT and GROM_TLS_KEY."
+        );
+    }
+    serve(config, db, listener, tls, server::Seen::default()).await;
 }
 
-async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
+/// Whoever creates the first account runs the server, so on a new one that takes a code only the
+/// person who started it can see. `GROM_SETUP_CODE` sets it ahead of time.
+fn setup_code(db: &Database) -> Option<Arc<str>> {
+    if db.has_users().expect("Failed to read the database") {
+        return None;
+    }
+    let given = std::env::var("GROM_SETUP_CODE").ok().map(|c| secret::read_code(&c));
+    if let Some(code) = &given
+        && code.len() < 12
+    {
+        panic!("GROM_SETUP_CODE needs at least 12 letters and numbers");
+    }
+    let code = given.unwrap_or_else(|| {
+        let code = secret::code::<12>().expect("Failed to make a setup code");
+        // Not through the log filter: without it nobody can set the server up.
+        println!("Grom setup code: {} (needed to create the admin account)", secret::show_code(&code));
+        code
+    });
+    Some(code.into())
+}
+
+async fn serve(
+    config: Config,
+    db: Database,
+    listener: std::net::TcpListener,
+    tls: Option<tokio_rustls::TlsAcceptor>,
+    seen: server::Seen,
+) {
+    let scheme = if tls.is_some() { "https" } else { "http" };
+    let setup_code = setup_code(&db);
+    let app = app(&config, db, setup_code);
+    let listener = tokio::net::TcpListener::from_std(listener).expect("Failed to use TCP listener");
+    if let Ok(addr) = listener.local_addr() {
+        tracing::info!("Grom backend listening on {scheme}://{addr}");
+    }
+    server::serve(listener, tls, app, config.trusted_proxies, seen).await;
+}
+
+/// Sizes of what people send: a form or a song, a list of what is playing, and an import.
+const SMALL_BODY: usize = 16 * 1024;
+const BODY: usize = 256 * 1024;
+const LIST_BODY: usize = 4 * 1024 * 1024;
+const IMPORT_BODY: usize = 16 * 1024 * 1024;
+
+/// Must run inside a tokio runtime.
+fn app(config: &Config, db: Database, setup_code: Option<Arc<str>>) -> Router {
     let http = reqwest::Client::builder()
         .user_agent("Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36")
         .tcp_nodelay(true)
@@ -153,7 +229,9 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
     let innertube = InnerTubeClient::new(http.clone());
     // In the background: the library and downloads must open right away, also with no internet.
     let warming = innertube.clone();
-    tokio::spawn(async move { warming.warm_visitor_data().await });
+    if !cfg!(test) {
+        tokio::spawn(async move { warming.warm_visitor_data().await });
+    }
     let spotify = SpotifyResolver::new(http.clone());
     let ytdlp = YtDlpProvider::new(config.ytdlp_path.clone());
 
@@ -167,18 +245,40 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
         ytdlp,
         stream_cache: Arc::new(RwLock::new(HashMap::new())),
         resolve_locks: Arc::new(std::sync::Mutex::new(HashMap::new())),
+        failed_lookups: Arc::default(),
         discovery_cache: Arc::new(RwLock::new(HashMap::new())),
+        limits: Arc::default(),
+        setup_code,
         started_at: Instant::now(),
     };
+
+    // How long a request may take until its answer starts; songs then stream for as long as they need.
+    let within = |secs| TimeoutLayer::with_status_code(StatusCode::REQUEST_TIMEOUT, Duration::from_secs(secs));
 
     // Only these work without signing in, like Jellyfin: everything else needs an account.
     let public = Router::new()
         .route("/health", get(routes::health::health))
         .route("/auth/me", get(routes::auth::me))
         .route("/auth/register", post(routes::auth::register))
-        .route("/auth/login", post(routes::auth::login));
+        .route("/auth/login", post(routes::auth::login))
+        .layer(DefaultBodyLimit::max(SMALL_BODY))
+        .layer(within(30));
 
+    // What <audio> and <img> load. They can't send headers, so these take a token in the address.
+    let media = Router::new()
+        .route("/stream", get(routes::stream::stream_audio))
+        .route("/hls/playlist.m3u8", get(routes::stream::hls_playlist))
+        .route("/hls/seg", get(routes::stream::hls_segment))
+        .route("/artwork", get(routes::artwork::get_artwork))
+        .route_layer(axum::middleware::from_fn_with_state(
+            state.clone(),
+            routes::auth::require_media_auth,
+        ))
+        .layer(within(120));
+
+    let imports = || DefaultBodyLimit::max(IMPORT_BODY);
     let api = Router::new()
+        .route("/auth/media-token", post(routes::auth::media_token))
         .route("/auth/logout", post(routes::auth::logout))
         .route("/auth/password", put(routes::auth::change_own_password))
         .route("/users", get(routes::auth::list_users).post(routes::auth::create_user))
@@ -209,15 +309,14 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
             "/deezer/artist/{id}",
             get(routes::resolve::resolve_deezer_artist),
         )
-        .route("/stream", get(routes::stream::stream_audio))
         .route("/stream/preresolve", post(routes::stream::preresolve))
         .route("/stream/warm", post(routes::stream::warm))
         .route("/download", get(routes::stream::download_audio))
-        .route("/hls/playlist.m3u8", get(routes::stream::hls_playlist))
-        .route("/hls/seg", get(routes::stream::hls_segment))
-        .route("/artwork", get(routes::artwork::get_artwork))
         .route("/discovery", get(routes::discovery::get_discovery))
-        .route("/discovery/autoplay", post(routes::discovery::autoplay))
+        .route(
+            "/discovery/autoplay",
+            post(routes::discovery::autoplay).layer(DefaultBodyLimit::max(LIST_BODY)),
+        )
         .route("/lyrics", get(routes::lyrics::get_lyrics))
         .route("/credits", get(routes::credits::get_credits))
         .route("/notes", get(routes::notes::list_notes).post(routes::notes::add_note))
@@ -227,9 +326,9 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
         .route("/library/sync", post(sync::sync))
         .route("/library/settings", put(routes::library::update_settings))
         .route("/library/likes", post(routes::library::like_track))
-        .route("/library/likes/bulk", post(routes::library::bulk_like_tracks))
+        .route("/library/likes/bulk", post(routes::library::bulk_like_tracks).layer(imports()))
         .route("/library/likes/{id}", delete(routes::library::unlike_track))
-        .route("/library/playlists", post(routes::library::create_playlist))
+        .route("/library/playlists", post(routes::library::create_playlist).layer(imports()))
         .route(
             "/library/playlists/{id}",
             get(routes::library::get_playlist).delete(routes::library::delete_playlist),
@@ -246,7 +345,10 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
             "/library/playlists/{id}/tracks/{track_id}",
             delete(routes::library::remove_playlist_track),
         )
-        .route("/library/albums", post(routes::library::save_album))
+        .route(
+            "/library/albums",
+            post(routes::library::save_album).layer(DefaultBodyLimit::max(LIST_BODY)),
+        )
         .route("/library/albums/{id}", delete(routes::library::remove_album))
         .route("/library/artists", post(routes::library::save_artist))
         .route(
@@ -258,13 +360,17 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
             state.clone(),
             routes::auth::require_auth,
         ))
-        .merge(public)
-        .layer(DefaultBodyLimit::max(16 * 1024 * 1024));
+        .layer(DefaultBodyLimit::max(BODY))
+        .layer(within(300))
+        .merge(media)
+        .merge(public);
 
+    // The apps' own pages, and what the operator adds. A server's web app needs none of this.
     // Mirror requested headers so `Authorization` is explicitly allowed on CORS preflight
     // (WebKit/Safari rejects `Access-Control-Allow-Headers: *` when `Authorization` is sent).
+    let origins = config.allowed_origins.iter().filter_map(|o| HeaderValue::from_str(o).ok());
     let cors = CorsLayer::new()
-        .allow_origin(Any)
+        .allow_origin(origins.collect::<Vec<_>>())
         .allow_methods([
             Method::GET,
             Method::POST,
@@ -289,65 +395,8 @@ async fn serve(config: Config, db: Database, listener: std::net::TcpListener) {
         );
     }
 
-    let listener = tokio::net::TcpListener::from_std(listener).expect("Failed to use TCP listener");
-    if let Ok(addr) = listener.local_addr() {
-        tracing::info!("Grom backend listening on http://{addr}");
-    }
-    axum::serve(listener, app)
-        .await
-        .expect("Server exited with error");
+    app
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn local_library_is_kept_and_closed_to_strangers() {
-        let dir = std::env::temp_dir().join(format!("grom-local-{}", uuid::Uuid::new_v4()));
-        let path = dir.join("library.db");
-        let path = path.to_str().unwrap();
-        let get = |url: String| async move {
-            let res = reqwest::get(url).await.unwrap();
-            (res.status().as_u16(), res.text().await.unwrap())
-        };
-        let rt = tokio::runtime::Runtime::new().unwrap();
-
-        let one = start_local(path, None).unwrap();
-        let two = start_local(path, None).unwrap();
-        assert!(one.addr.ip().is_loopback());
-        let (first, first_token) = (format!("http://{}", one.addr), one.token.clone());
-        let (second, second_token) = (format!("http://{}", two.addr), two.token.clone());
-        rt.block_on(async {
-            let http = reqwest::Client::new();
-            // No account form, no guest access: only the app's own token gets in.
-            assert_eq!(get(format!("{first}/api/library")).await.0, 401);
-            let body = serde_json::json!({ "name": "Eve", "email": "eve@example.com", "password": "secret1" });
-            let res = http.post(format!("{first}/api/auth/register")).json(&body).send().await.unwrap();
-            assert_eq!(res.status().as_u16(), 403);
-
-            // A playlist made in one run is there in the next, for the same local account.
-            let res = http
-                .post(format!("{first}/api/library/playlists"))
-                .bearer_auth(&first_token)
-                .json(&serde_json::json!({ "title": "Night drive" }))
-                .send()
-                .await
-                .unwrap();
-            assert!(res.status().is_success());
-            let (status, library) = get(format!("{second}/api/library?token={second_token}")).await;
-            assert_eq!(status, 200);
-            assert!(library.contains("Night drive"));
-        });
-
-        // iOS closed the socket: the same address and token work again.
-        let before = (one.addr, one.token);
-        one.runtime.shutdown_timeout(std::time::Duration::from_secs(1));
-        let _back = start_local(path, Some(before)).unwrap();
-        let (status, library) =
-            rt.block_on(get(format!("{first}/api/library?token={first_token}")));
-        assert_eq!(status, 200);
-        assert!(library.contains("Night drive"));
-        let _ = std::fs::remove_dir_all(dir);
-    }
-}
+mod tests;

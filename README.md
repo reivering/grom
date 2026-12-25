@@ -10,13 +10,15 @@ The desktop, Android and iPhone apps ask how you want to listen: **Sign in with 
 
 With a [publik](https://publikhq.com) account you search, play, download and make playlists right away, with no server. The backend runs inside the app, reachable only from that device, and the library is saved in the app's data folder (`library.db`). Pasted YouTube links need `yt-dlp`, so they work on a computer that has it installed, or through a server.
 
-To have the same playlists, likes, albums and artists on another device, open **Settings → Sync & Storage** and press **Get a code**. Scan the QR code with your phone's camera, or type the code on the other device. It's free. The code encrypts the library before it leaves your device, so the sync server only holds data it can't read; anyone with the code can see and change the library. Downloads and play history stay on their device. The sync server is `sync/worker.js` on Cloudflare's free plan: deploy your own with `npx wrangler deploy` in `sync/` and build the apps with its address as `GROM_SYNC_URL`. Apps built without one don't sync.
+To have the same playlists, likes, albums and artists on another device, open **Settings → Sync & Storage** and press **Get a code**. Scan the QR code with your phone's camera, or type the code on the other device. It's free. The code encrypts the library before it leaves your device, so the sync server only holds data it can't read; anyone with the code can see and change the library. Downloads and play history stay on their device. The sync server deletes a library that no device has opened for 400 days (30 days if it was only used on one day); the devices keep theirs. The sync server is `sync/worker.js` on Cloudflare's free plan: deploy your own with `npx wrangler deploy` in `sync/` and build the apps with its address as `GROM_SYNC_URL`. Apps built without one don't sync.
 
 Host your own server (below) to share Grom with other people or to use it without a publik account. The library on your device is not copied to the server. The web app always runs from a server.
 
 ## Self-hosted server & Jellyfin-style login
 
 The apps ask, if you choose **Use your own server**, for your self-hosted Grom server address on first launch (e.g., `http://192.168.0.15:3002`, your Tailscale IP `http://100.x.x.x:3002`, or a public domain), verify `/api/health`, remember recent servers, and then sign you in with your Grom credentials. You can switch servers anytime from the login screen or the profile menu.
+
+[SETUP.md](SETUP.md) explains how to run the server. By default it only answers on the machine it runs on, and the first account needs the setup code from its log. Use Tailscale or HTTPS to reach it from other devices: over plain `http://`, others on the network can read passwords.
 
 ## Local files (on-device only)
 

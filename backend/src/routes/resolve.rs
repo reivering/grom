@@ -7,8 +7,10 @@ use serde::Deserialize;
 use crate::{
     AppState,
     error::AppError,
+    limits::too_many,
     models::LinkResource,
     providers::{spotify::SpotifyResolver, ytdlp::YtDlpProvider},
+    routes::auth::User,
 };
 
 #[derive(Deserialize)]
@@ -18,12 +20,14 @@ pub struct ResolveUrlQuery {
 
 pub async fn resolve_url(
     State(state): State<AppState>,
+    User(user): User,
     Query(params): Query<ResolveUrlQuery>,
 ) -> Result<Json<LinkResource>, AppError> {
     let url = params.url.trim();
     if url.is_empty() {
         return Err(AppError::BadRequest("Missing url parameter".into()));
     }
+    state.limits.links.take(&user.id).map_err(|wait| too_many("Too many links at once", wait))?;
 
     if SpotifyResolver::is_spotify_url(url) {
         return Ok(Json(state.spotify.resolve_url(url).await?));

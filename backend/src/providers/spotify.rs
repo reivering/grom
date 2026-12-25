@@ -1,17 +1,30 @@
 use regex::Regex;
-use reqwest::Client;
+use reqwest::{Client, redirect::Policy};
 use serde_json::Value;
 use std::sync::OnceLock;
 use url::Url;
 
 use crate::{
     error::AppError,
+    limits::is_spotify_id,
     models::{LinkResource, ResourceKind, Track},
 };
 
 #[derive(Clone)]
 pub struct SpotifyResolver {
     http: Client,
+    /// For short links: goes where they lead only while that is Spotify.
+    short_links: Client,
+}
+
+/// An ordinary https address on a host of Spotify's.
+fn is_spotifys(url: &Url) -> bool {
+    let host = url.host_str().unwrap_or_default();
+    url.scheme() == "https"
+        && url.port().is_none()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && (matches!(host, "spotify.link" | "spoti.fi" | "spotify.com") || host.ends_with(".spotify.com"))
 }
 
 #[derive(Debug, Clone)]
@@ -23,21 +36,24 @@ pub struct ParsedSpotifyUrl {
 
 impl SpotifyResolver {
     pub fn new(http: Client) -> Self {
-        Self { http }
+        let policy = Policy::custom(|attempt| {
+            if attempt.previous().len() > 5 || !is_spotifys(attempt.url()) {
+                attempt.error("not a Spotify link")
+            } else {
+                attempt.follow()
+            }
+        });
+        let short_links = Client::builder()
+            .redirect(policy)
+            .timeout(std::time::Duration::from_secs(15))
+            .build()
+            .expect("Failed to build HTTP client");
+        Self { http, short_links }
     }
 
     pub fn is_spotify_url(input: &str) -> bool {
         let trimmed = input.trim();
-        let Ok(parsed) = Url::parse(trimmed) else {
-            return false;
-        };
-        let Some(host) = parsed.host_str() else {
-            return false;
-        };
-        matches!(
-            host,
-            "open.spotify.com" | "play.spotify.com" | "spotify.link" | "spoti.fi"
-        ) || host.ends_with(".spotify.com")
+        Url::parse(trimmed).is_ok_and(|url| is_spotifys(&url))
     }
 
     pub async fn parse_url(&self, raw_url: &str) -> Result<ParsedSpotifyUrl, AppError> {
@@ -48,16 +64,17 @@ impl SpotifyResolver {
             && matches!(u.host_str(), Some("spotify.link" | "spoti.fi"))
         {
             let resp = self
-                .http
-                .get(&target)
+                .short_links
+                .get(u)
                 .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36")
                 .send()
-                .await?;
+                .await
+                .map_err(|_| AppError::BadRequest("Could not open this Spotify link".into()))?;
             target = resp.url().to_string();
         }
 
         let parsed =
-            Url::parse(&target).map_err(|_| AppError::BadRequest("Invalid Spotify URL".into()))?;
+            Url::parse(&target).ok().filter(is_spotifys).ok_or_else(|| AppError::BadRequest("Invalid Spotify URL".into()))?;
         let segments: Vec<&str> = parsed
             .path_segments()
             .map(|s| s.filter(|p| !p.is_empty()).collect())
@@ -124,6 +141,10 @@ impl SpotifyResolver {
                 )));
             }
         };
+
+        if !is_spotify_id(id) {
+            return Err(AppError::BadRequest("Invalid Spotify link".into()));
+        }
 
         let embed_url = format!("https://open.spotify.com/embed/{kind_str}/{id}");
         let external_url = format!("https://open.spotify.com/{kind_str}/{id}");

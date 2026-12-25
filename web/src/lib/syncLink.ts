@@ -8,7 +8,8 @@ const EVENT = 'grom-sync-link';
 function read() {
   const code = new URLSearchParams(window.location.hash.slice(1)).get('sync');
   if (!code) return;
-  sessionStorage.setItem(KEY, code.slice(0, 40));
+  // A whole code, and nothing else that a link may hold.
+  if (/^[0-9a-z]{20}$/i.test(code.replace(/[\s-]/g, ''))) sessionStorage.setItem(KEY, code);
   window.history.replaceState(null, '', window.location.pathname + window.location.search);
   window.dispatchEvent(new Event(EVENT));
 }

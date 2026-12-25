@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from 'react';
 import { Disc3, Music2, User } from 'lucide-react';
+import { showableCover } from '../lib/covers';
 
 interface CoverArtProps {
   src?: string | null;
@@ -10,12 +11,13 @@ interface CoverArtProps {
 }
 
 export const CoverArt: React.FC<CoverArtProps> = ({
-  src,
+  src: given,
   alt,
   className = 'w-10 h-10 rounded',
   variant = 'track',
   iconSize = 18,
 }) => {
+  const src = showableCover(given);
   const [failed, setFailed] = useState(false);
 
   useEffect(() => {

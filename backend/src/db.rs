@@ -9,7 +9,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use crate::{error::AppError, models::Track};
+use crate::{
+    error::AppError,
+    limits::{self, MAX_NAME},
+    models::Track,
+    secret,
+};
 
 #[derive(Clone)]
 pub struct Database {
@@ -166,15 +171,189 @@ fn db_err(e: impl std::fmt::Display) -> AppError {
     AppError::Internal(format!("Database error: {e}"))
 }
 
-impl Database {
-    pub fn open(path: &str) -> Result<Self, AppError> {
-        if let Some(parent) = Path::new(path).parent()
-            && !parent.as_os_str().is_empty()
-        {
-            std::fs::create_dir_all(parent).map_err(db_err)?;
-        }
+/// What one account can keep. Far above any real library; it stops one account from filling
+/// the disk or the memory of everyone's server.
+const MAX_LIKES: i64 = 50_000;
+const MAX_PLAYLISTS: i64 = 2_000;
+const MAX_PLAYLIST_TRACKS: i64 = 200_000;
+const MAX_ALBUMS: i64 = 10_000;
+const MAX_ARTISTS: i64 = 10_000;
+const MAX_ALBUM_TRACKS: usize = 1_000;
+const MAX_NOTES: i64 = 5_000;
+const MAX_NOTES_PER_SONG: i64 = 50;
+/// Notes sent for one song.
+const NOTES_SHOWN: i64 = 200;
+/// Songs sent in one library answer, in bytes.
+const MAX_SNAPSHOT: usize = 64 * 1024 * 1024;
 
-        let conn = Connection::open(path).map_err(db_err)?;
+const SESSION_SECS: i64 = 30 * 24 * 60 * 60;
+/// How long a link to a song or cover works.
+pub const MEDIA_SECS: i64 = 24 * 60 * 60;
+/// Marks a stored session token as hashed. Older versions stored the token itself.
+const HASHED: &str = "sha256:";
+
+/// The form a token is stored in: a copy of the database signs nobody in.
+fn stored(token: &str) -> String {
+    format!("{HASHED}{}", secret::sha256(token.as_bytes()))
+}
+
+/// Songs whose video, and covers, are remembered.
+const MAX_LOOKUPS: i64 = 100_000;
+
+fn forget_oldest(conn: &Connection, table: &str) -> Result<(), AppError> {
+    conn.execute(
+        &format!("DELETE FROM {table} WHERE rowid <= (SELECT MAX(rowid) FROM {table}) - ?1"),
+        params![MAX_LOOKUPS],
+    )
+    .map_err(db_err)?;
+    Ok(())
+}
+
+/// Refuses what the caller just added (in a transaction) if it's more than one account can keep.
+fn check_room(conn: &Connection, count: &str, user_id: &str, max: i64, what: &str) -> Result<(), AppError> {
+    let n: i64 = conn.query_row(count, params![user_id], |r| r.get(0)).map_err(db_err)?;
+    if n > max {
+        return Err(AppError::BadRequest(format!("Your library is full: it holds up to {max} {what}")));
+    }
+    Ok(())
+}
+
+const COUNT_LIKES: &str = "SELECT COUNT(*) FROM user_liked_tracks WHERE user_id = ?1";
+const COUNT_PLAYLISTS: &str = "SELECT COUNT(*) FROM playlists WHERE user_id = ?1";
+const COUNT_PLAYLIST_TRACKS: &str = "SELECT COUNT(*) FROM playlist_tracks pt JOIN playlists p ON p.id = pt.playlist_id
+     WHERE p.user_id = ?1";
+const COUNT_ALBUMS: &str = "SELECT COUNT(*) FROM saved_albums WHERE user_id = ?1";
+const COUNT_ARTISTS: &str = "SELECT COUNT(*) FROM saved_artists WHERE user_id = ?1";
+
+/// How a name looks, so "Alice", "ALICE ", "A-lice" and "\u{0410}lice" (Cyrillic A) count as the same one.
+fn name_key(name: &str) -> String {
+    let normal = icu_normalizer::ComposingNormalizerBorrowed::new_nfkc().normalize(name).to_lowercase();
+    let key: String = normal
+        .chars()
+        .filter(|c| c.is_alphanumeric())
+        .map(|c| match c {
+            '\u{430}' | '\u{3b1}' => 'a',
+            '\u{435}' | '\u{3b5}' => 'e',
+            '\u{43e}' | '\u{3bf}' => 'o',
+            '\u{440}' | '\u{3c1}' => 'p',
+            '\u{441}' => 'c',
+            '\u{445}' | '\u{3c7}' => 'x',
+            '\u{443}' | '\u{3c5}' => 'y',
+            '\u{456}' | '\u{3b9}' => 'i',
+            '\u{455}' => 's',
+            '\u{458}' => 'j',
+            '\u{43a}' | '\u{3ba}' => 'k',
+            '\u{43c}' => 'm',
+            '\u{442}' | '\u{3c4}' => 't',
+            '\u{43d}' => 'h',
+            '\u{432}' => 'b',
+            c => c,
+        })
+        .collect();
+    // Only symbols, such as an emoji: compare it as it is.
+    if key.is_empty() { normal.split_whitespace().collect() } else { key }
+}
+
+/// Names sign notes, so nobody can take one that looks like someone else's.
+fn check_name(conn: &Connection, name: &str, user_id: Option<&str>) -> Result<(), AppError> {
+    if name.chars().count() < 2 {
+        return Err(AppError::BadRequest("Name must be at least 2 characters".into()));
+    }
+    if name.chars().count() > MAX_NAME {
+        return Err(AppError::BadRequest(format!("Name must be at most {MAX_NAME} characters")));
+    }
+    let key = name_key(name);
+    // Control characters, and the invisible ones that turn text around or hide in it.
+    let hidden = |c: char| {
+        c.is_control()
+            || matches!(c, '\u{ad}' | '\u{61c}' | '\u{200b}' | '\u{200e}'..='\u{200f}'
+                | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}')
+    };
+    if key.is_empty() || name.chars().any(hidden) {
+        return Err(AppError::BadRequest("That name has characters that can't be used".into()));
+    }
+    let mut stmt = conn.prepare("SELECT id, name FROM users").map_err(db_err)?;
+    let taken = stmt
+        .query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)))
+        .map_err(db_err)?
+        .flatten()
+        .any(|(id, other)| Some(id.as_str()) != user_id && name_key(&other) == key);
+    if taken {
+        return Err(AppError::BadRequest("Someone on this server already has that name".into()));
+    }
+    Ok(())
+}
+
+/// Only the account the server runs as may read this file or folder.
+#[cfg(unix)]
+fn owner_only(path: &Path, mode: u32) {
+    use std::os::unix::fs::PermissionsExt;
+    let Ok(meta) = std::fs::metadata(path) else { return };
+    if meta.permissions().mode() & 0o777 != mode
+        && let Err(e) = std::fs::set_permissions(path, std::fs::Permissions::from_mode(mode))
+    {
+        tracing::warn!("Could not make {} private: {e}", path.display());
+    }
+}
+
+/// The library file, and its folder if Grom makes it, are readable by their owner only.
+fn prepare_file(path: &str) -> Result<(), AppError> {
+    if path == ":memory:" {
+        return Ok(());
+    }
+    let file = Path::new(path);
+    let parent = file.parent().filter(|p| !p.as_os_str().is_empty());
+    if let Some(parent) = parent.filter(|p| !p.exists()) {
+        let mut dir = std::fs::DirBuilder::new();
+        dir.recursive(true);
+        #[cfg(unix)]
+        std::os::unix::fs::DirBuilderExt::mode(&mut dir, 0o700);
+        dir.create(parent).map_err(db_err)?;
+    }
+    #[cfg(unix)]
+    {
+        // SQLite gives its -wal and -shm files the same permissions as the database.
+        if !file.exists() {
+            let mut options = std::fs::OpenOptions::new();
+            options.write(true).create_new(true);
+            std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+            options.open(file).map(drop).or_else(|e| match e.kind() {
+                std::io::ErrorKind::AlreadyExists => Ok(()),
+                _ => Err(db_err(e)),
+            })?;
+        }
+        for suffix in ["", "-wal", "-shm"] {
+            owner_only(Path::new(&format!("{path}{suffix}")), 0o600);
+        }
+    }
+    Ok(())
+}
+
+impl Database {
+    /// The library of an app: nobody else uses its folder, so that is closed to others too.
+    pub fn open_private(path: &str) -> Result<Self, AppError> {
+        let db = Self::open(path)?;
+        #[cfg(unix)]
+        if let Some(parent) = Path::new(path).parent().filter(|p| !p.as_os_str().is_empty()) {
+            owner_only(parent, 0o700);
+        }
+        Ok(db)
+    }
+
+    /// Runs database work away from the threads that answer requests.
+    pub async fn run<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Database) -> Result<T, AppError> + Send + 'static,
+    ) -> Result<T, AppError> {
+        let db = self.clone();
+        tokio::task::spawn_blocking(move || work(&db))
+            .await
+            .map_err(|e| AppError::Internal(format!("Database work failed: {e}")))?
+    }
+
+    pub fn open(path: &str) -> Result<Self, AppError> {
+        prepare_file(path)?;
+        let mut conn = Connection::open(path).map_err(db_err)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -267,6 +446,14 @@ impl Database {
                 FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
             );
 
+            -- What goes into links to songs and covers instead of the sign-in itself.
+            CREATE TABLE IF NOT EXISTS media_tokens (
+                token TEXT PRIMARY KEY,
+                session TEXT NOT NULL,
+                expires_at INTEGER NOT NULL,
+                FOREIGN KEY (session) REFERENCES sessions(token) ON DELETE CASCADE
+            );
+
             CREATE TABLE IF NOT EXISTS song_notes (
                 id TEXT PRIMARY KEY,
                 song_key TEXT NOT NULL,
@@ -313,12 +500,22 @@ impl Database {
         )
         .map_err(db_err)?;
 
-        // Migrate any existing rows from legacy liked_tracks into user_liked_tracks once
-        let _ = conn.execute(
+        // Likes from before there were accounts wait under 'default' for the first account, which
+        // takes them over. After that they are its own, and must not appear here again.
+        conn.execute(
             "INSERT OR IGNORE INTO user_liked_tracks (user_id, track_id, track_json, liked_at)
-             SELECT 'default', track_id, track_json, liked_at FROM liked_tracks",
+             SELECT 'default', track_id, track_json, liked_at FROM liked_tracks
+             WHERE NOT EXISTS (SELECT 1 FROM users)",
             [],
-        );
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "DELETE FROM user_liked_tracks WHERE user_id = 'default' AND EXISTS (SELECT 1 FROM users)",
+            [],
+        )
+        .map_err(db_err)?;
+        key_by_user(&mut conn)?;
+        hash_sessions(&mut conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -353,7 +550,11 @@ impl Database {
             .query_row("SELECT COUNT(*) FROM users", [], |r| r.get(0))
             .map_err(db_err)?;
         if first_only && existing_count > 0 {
-            return Err(AppError::Forbidden("This server is already set up. Ask its admin for an account.".into()));
+            return Err(already_set_up());
+        }
+        // The account of a library inside an app has no name until the person gives it one.
+        if email != LOCAL_EMAIL {
+            check_name(&conn, name.trim(), None)?;
         }
         let is_admin = existing_count == 0;
 
@@ -443,29 +644,76 @@ impl Database {
         .map_err(db_err)
     }
 
+    /// Signs an account in and returns its token, which is not stored: only its hash is.
     pub fn create_session(&self, user_id: &str) -> Result<String, AppError> {
         let conn = self
             .conn
             .lock()
             .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
-        let token = format!("{}{}", Uuid::new_v4().simple(), Uuid::new_v4().simple());
+        let token = secret::hex(&secret::random::<32>().map_err(AppError::Internal)?);
         let now = now_ts();
-        let expires = now + 30 * 24 * 60 * 60; // 30 days
+        conn.execute("DELETE FROM sessions WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
         conn.execute(
             "INSERT INTO sessions (token, user_id, created_at, expires_at) VALUES (?1, ?2, ?3, ?4)",
-            params![token, user_id, now, expires],
+            params![stored(&token), user_id, now, now + SESSION_SECS],
         )
         .map_err(db_err)?;
         Ok(token)
     }
 
+    /// A token that only fetches songs and covers, for links, which end up in logs and histories.
+    /// It stops working after a day and when `session_token` is signed out.
+    pub fn create_media_token(&self, session_token: &str) -> Result<(String, i64), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let token = format!("m_{}", secret::hex(&secret::random::<32>().map_err(AppError::Internal)?));
+        let session = stored(session_token);
+        let (now, expires) = (now_ts(), now_ts() + MEDIA_SECS);
+        conn.execute("DELETE FROM media_tokens WHERE expires_at <= ?1", params![now]).map_err(db_err)?;
+        conn.execute(
+            "INSERT INTO media_tokens (token, session, expires_at) VALUES (?1, ?2, ?3)",
+            params![stored(&token), session, expires],
+        )
+        .map_err(db_err)?;
+        conn.execute(
+            "DELETE FROM media_tokens WHERE session = ?1 AND rowid NOT IN
+               (SELECT rowid FROM media_tokens WHERE session = ?1 ORDER BY rowid DESC LIMIT 10)",
+            params![session],
+        )
+        .map_err(db_err)?;
+        Ok((token, expires))
+    }
+
+    pub fn get_user_by_media_token(&self, token: &str) -> Result<Option<AuthUser>, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        conn.query_row(
+            "SELECT u.id, u.name, u.email, u.onboarding_completed, u.created_at, u.is_admin
+             FROM media_tokens m
+             JOIN sessions s ON s.token = m.session
+             JOIN users u ON u.id = s.user_id
+             WHERE m.token = ?1 AND m.expires_at > ?2 AND s.expires_at > ?2",
+            params![stored(token), now_ts()],
+            |row| {
+                Ok(AuthUser {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    email: row.get(2)?,
+                    onboarding_completed: row.get::<_, i64>(3)? != 0,
+                    created_at: row.get(4)?,
+                    is_admin: row.get::<_, i64>(5)? != 0,
+                })
+            },
+        )
+        .optional()
+        .map_err(db_err)
+    }
+
     /// Signs in the one account of a library that lives inside the app, creating it on first use.
     /// Its email and password hash are not valid ones, so nobody can sign in to it with a form.
     pub fn local_session(&self) -> Result<String, AppError> {
-        let user = match self.get_user_with_hash_by_email("local")? {
+        let user = match self.get_user_with_hash_by_email(LOCAL_EMAIL)? {
             Some((user, _)) => user,
             None => {
-                let user = self.create_user("", "local", "!", true)?;
+                let user = self.create_user("", LOCAL_EMAIL, "!", true)?;
                 self.complete_onboarding(&user.id)?;
                 user
             }
@@ -484,7 +732,7 @@ impl Database {
              FROM sessions s
              JOIN users u ON u.id = s.user_id
              WHERE s.token = ?1 AND s.expires_at > ?2",
-            params![token, now],
+            params![stored(token), now],
             |row| {
                 Ok(AuthUser {
                     id: row.get(0)?,
@@ -604,8 +852,10 @@ impl Database {
         let Some(mut user) = existing else {
             return Ok(None);
         };
-        if let Some(n) = name {
-            user.name = n.trim().to_string();
+        // An account that keeps its name can still be edited, whatever that name is.
+        if let Some(n) = name.map(str::trim).filter(|n| *n != user.name) {
+            check_name(&conn, n, Some(user_id))?;
+            user.name = n.to_string();
         }
         if let Some(e) = email {
             let norm = e.trim().to_lowercase();
@@ -751,7 +1001,7 @@ impl Database {
             .conn
             .lock()
             .map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
-        conn.execute("DELETE FROM sessions WHERE token = ?1", params![token])
+        conn.execute("DELETE FROM sessions WHERE token = ?1", params![stored(token)])
             .map_err(db_err)?;
         Ok(())
     }
@@ -767,6 +1017,14 @@ impl Database {
         )
         .map_err(db_err)?;
         Ok(())
+    }
+
+    /// Forgets which videos and covers belong to which songs. Returns how many of each.
+    pub fn clear_lookups(&self) -> Result<(usize, usize), AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let matches = conn.execute("DELETE FROM track_matches", []).map_err(db_err)?;
+        let covers = conn.execute("DELETE FROM artwork_cache", []).map_err(db_err)?;
+        Ok((matches, covers))
     }
 
     /// YouTube video previously matched for a song, so later plays skip the search.
@@ -795,7 +1053,7 @@ impl Database {
             params![key, video_id],
         )
         .map_err(db_err)?;
-        Ok(())
+        forget_oldest(&conn, "track_matches")
     }
 
     pub fn get_cached_artwork(&self, key: &str) -> Result<Option<String>, AppError> {
@@ -823,7 +1081,7 @@ impl Database {
             params![key, cover_url],
         )
         .map_err(db_err)?;
-        Ok(())
+        forget_oldest(&conn, "artwork_cache")
     }
 
     pub fn get_snapshot(&self, user_id: &str) -> Result<LibrarySnapshot, AppError> {
@@ -837,17 +1095,7 @@ impl Database {
             )
             .optional()
             .map_err(db_err)?
-            .or_else(|| {
-                conn.query_row(
-                    "SELECT value FROM settings WHERE key = 'display_name'",
-                    [],
-                    |row| row.get(0),
-                )
-                .optional()
-                .ok()
-                .flatten()
-            })
-            .unwrap_or_else(|| "Cyril".to_string());
+            .ok_or_else(|| AppError::Unauthorized("Sign in required".into()))?;
 
         let mut stmt = conn
             .prepare("SELECT track_json FROM user_liked_tracks WHERE user_id = ?1 ORDER BY liked_at DESC")
@@ -856,6 +1104,10 @@ impl Database {
             .query_map(params![user_id], |row| row.get::<_, String>(0))
             .map_err(db_err)?
             .filter_map(|r| r.ok())
+            .scan(0, |size, json| {
+                *size += json.len();
+                (*size <= MAX_SNAPSHOT).then_some(json)
+            })
             .filter_map(|json| serde_json::from_str::<Track>(&json).ok())
             .collect();
 
@@ -889,7 +1141,7 @@ impl Database {
 
         let mut stmt = conn
             .prepare(
-                "SELECT id, title, artist, cover_url, source, external_url, tracks_json, saved_at
+                "SELECT id, title, artist, cover_url, source, external_url, json_array_length(tracks_json), saved_at
                  FROM saved_albums
                  WHERE user_id = ?1
                  ORDER BY saved_at DESC",
@@ -897,10 +1149,7 @@ impl Database {
             .map_err(db_err)?;
         let saved_albums: Vec<SavedAlbum> = stmt
             .query_map(params![user_id], |row| {
-                let tracks_json: String = row.get(6)?;
-                let track_count = serde_json::from_str::<Vec<Track>>(&tracks_json)
-                    .map(|v| v.len())
-                    .unwrap_or(0);
+                let track_count = row.get::<_, i64>(6)? as usize;
                 Ok(SavedAlbum {
                     id: row.get(0)?,
                     title: row.get(1)?,
@@ -974,31 +1223,34 @@ impl Database {
     pub fn update_display_name(&self, user_id: &str, display_name: &str) -> Result<UserSettings, AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
         let trimmed = display_name.trim();
-        let _ = conn.execute(
-            "UPDATE users SET name = ?1 WHERE id = ?2",
-            params![trimmed, user_id],
-        );
-        conn.execute(
-            "INSERT INTO settings (key, value) VALUES ('display_name', ?1)
-             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
-            params![trimmed],
-        )
-        .map_err(db_err)?;
+        let (email, name): (String, String) = conn
+            .query_row("SELECT email, name FROM users WHERE id = ?1", params![user_id], |r| Ok((r.get(0)?, r.get(1)?)))
+            .optional()
+            .map_err(db_err)?
+            .ok_or_else(|| AppError::Unauthorized("Sign in required".into()))?;
+        // The one account of a library inside an app may also go without a name.
+        if trimmed != name && !(email == LOCAL_EMAIL && trimmed.is_empty()) {
+            check_name(&conn, trimmed, Some(user_id))?;
+        }
+        conn.execute("UPDATE users SET name = ?1 WHERE id = ?2", params![trimmed, user_id])
+            .map_err(db_err)?;
         Ok(UserSettings {
             display_name: trimmed.to_string(),
         })
     }
 
     pub fn like_track(&self, user_id: &str, track: &Track) -> Result<(), AppError> {
-        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
         let json = serde_json::to_string(track).map_err(db_err)?;
-        conn.execute(
+        tx.execute(
             "INSERT INTO user_liked_tracks (user_id, track_id, track_json, liked_at) VALUES (?1, ?2, ?3, ?4)
              ON CONFLICT(user_id, track_id) DO UPDATE SET track_json = excluded.track_json, liked_at = excluded.liked_at",
             params![user_id, track.id, json, now_ts()],
         )
         .map_err(db_err)?;
-        Ok(())
+        check_room(&tx, COUNT_LIKES, user_id, MAX_LIKES, "liked songs")?;
+        tx.commit().map_err(db_err)
     }
 
     pub fn like_tracks_bulk(&self, user_id: &str, items: &[(Track, Option<i64>)]) -> Result<usize, AppError> {
@@ -1016,6 +1268,7 @@ impl Database {
             )
             .map_err(db_err)?;
         }
+        check_room(&tx, COUNT_LIKES, user_id, MAX_LIKES, "liked songs")?;
         tx.commit().map_err(db_err)?;
         Ok(total)
     }
@@ -1071,6 +1324,8 @@ impl Database {
             )
             .map_err(db_err)?;
         }
+        check_room(&tx, COUNT_PLAYLISTS, user_id, MAX_PLAYLISTS, "playlists")?;
+        check_room(&tx, COUNT_PLAYLIST_TRACKS, user_id, MAX_PLAYLIST_TRACKS, "songs in playlists")?;
         tx.commit().map_err(db_err)?;
 
         Ok(PlaylistDetail {
@@ -1087,13 +1342,14 @@ impl Database {
         })
     }
 
-    pub fn get_playlist(&self, id: &str) -> Result<PlaylistDetail, AppError> {
+    /// Playlists are private: somebody else's is as good as not there.
+    pub fn get_playlist(&self, user_id: &str, id: &str) -> Result<PlaylistDetail, AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
         let row = conn
             .query_row(
                 "SELECT id, title, subtitle, description, cover_url, source, external_url, pinned, created_at
-                 FROM playlists WHERE id = ?1",
-                params![id],
+                 FROM playlists WHERE id = ?1 AND user_id = ?2",
+                params![id, user_id],
                 |row| {
                     Ok((
                         row.get::<_, String>(0)?,
@@ -1136,65 +1392,59 @@ impl Database {
         })
     }
 
-    pub fn delete_playlist(&self, id: &str) -> Result<(), AppError> {
+    pub fn delete_playlist(&self, user_id: &str, id: &str) -> Result<(), AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
-        conn.execute("DELETE FROM playlists WHERE id = ?1", params![id])
+        let n = conn
+            .execute("DELETE FROM playlists WHERE id = ?1 AND user_id = ?2", params![id, user_id])
             .map_err(db_err)?;
-        Ok(())
+        if n == 0 { Err(no_playlist()) } else { Ok(()) }
     }
 
-    pub fn toggle_pin_playlist(&self, id: &str) -> Result<bool, AppError> {
+    pub fn toggle_pin_playlist(&self, user_id: &str, id: &str) -> Result<bool, AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
-        let current: i64 = conn
-            .query_row("SELECT pinned FROM playlists WHERE id = ?1", params![id], |r| r.get(0))
-            .optional()
-            .map_err(db_err)?
-            .ok_or_else(|| AppError::NotFound("Playlist not found".into()))?;
-        let next = if current == 0 { 1 } else { 0 };
-        conn.execute("UPDATE playlists SET pinned = ?1 WHERE id = ?2", params![next, id])
-            .map_err(db_err)?;
-        Ok(next != 0)
+        conn.query_row(
+            "UPDATE playlists SET pinned = NOT pinned WHERE id = ?1 AND user_id = ?2 RETURNING pinned",
+            params![id, user_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(db_err)?
+        .ok_or_else(no_playlist)
     }
 
-    pub fn add_track_to_playlist(&self, playlist_id: &str, track: &Track) -> Result<(), AppError> {
-        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
-        let exists: bool = conn
-            .query_row("SELECT 1 FROM playlists WHERE id = ?1", params![playlist_id], |_| Ok(true))
-            .optional()
-            .map_err(db_err)?
-            .unwrap_or(false);
-        if !exists {
-            return Err(AppError::NotFound("Playlist not found".into()));
-        }
-
-        let max_pos: i64 = conn
-            .query_row(
-                "SELECT COALESCE(MAX(position), -1) FROM playlist_tracks WHERE playlist_id = ?1",
-                params![playlist_id],
-                |r| r.get(0),
+    pub fn add_track_to_playlist(&self, user_id: &str, playlist_id: &str, track: &Track) -> Result<(), AppError> {
+        let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
+        let json = serde_json::to_string(track).map_err(db_err)?;
+        let added = tx
+            .execute(
+                "INSERT INTO playlist_tracks (playlist_id, position, track_id, track_json)
+                 SELECT p.id, (SELECT COALESCE(MAX(position), -1) + 1 FROM playlist_tracks WHERE playlist_id = p.id), ?3, ?4
+                 FROM playlists p WHERE p.id = ?1 AND p.user_id = ?2",
+                params![playlist_id, user_id, track.id, json],
             )
             .map_err(db_err)?;
-
-        let json = serde_json::to_string(track).map_err(db_err)?;
-        conn.execute(
-            "INSERT INTO playlist_tracks (playlist_id, position, track_id, track_json) VALUES (?1, ?2, ?3, ?4)",
-            params![playlist_id, max_pos + 1, track.id, json],
-        )
-        .map_err(db_err)?;
-
+        if added == 0 {
+            return Err(no_playlist());
+        }
+        check_room(&tx, COUNT_PLAYLIST_TRACKS, user_id, MAX_PLAYLIST_TRACKS, "songs in playlists")?;
         if let Some(cover) = &track.cover_url {
-            conn.execute(
+            tx.execute(
                 "UPDATE playlists SET cover_url = ?1 WHERE id = ?2 AND (cover_url IS NULL OR cover_url = '')",
                 params![cover, playlist_id],
             )
             .map_err(db_err)?;
         }
-
-        Ok(())
+        tx.commit().map_err(db_err)
     }
 
-    pub fn remove_track_from_playlist(&self, playlist_id: &str, track_id: &str) -> Result<(), AppError> {
+    pub fn remove_track_from_playlist(&self, user_id: &str, playlist_id: &str, track_id: &str) -> Result<(), AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let mine: Option<i64> = conn
+            .query_row("SELECT 1 FROM playlists WHERE id = ?1 AND user_id = ?2", params![playlist_id, user_id], |r| r.get(0))
+            .optional()
+            .map_err(db_err)?;
+        mine.ok_or_else(no_playlist)?;
         conn.execute(
             "DELETE FROM playlist_tracks WHERE playlist_id = ?1 AND track_id = ?2",
             params![playlist_id, track_id],
@@ -1204,17 +1454,19 @@ impl Database {
     }
 
     pub fn save_album(&self, user_id: &str, input: SaveAlbumInput) -> Result<(), AppError> {
-        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
         let tracks_json = serde_json::to_string(&input.tracks.unwrap_or_default()).map_err(db_err)?;
         let source = input.source.unwrap_or_else(|| "deezer".to_string());
-        conn.execute(
+        tx.execute(
             "INSERT INTO saved_albums (id, user_id, title, artist, cover_url, source, external_url, tracks_json, saved_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-             ON CONFLICT(id) DO UPDATE SET
-               user_id = excluded.user_id,
+             ON CONFLICT(user_id, id) DO UPDATE SET
                title = excluded.title,
                artist = excluded.artist,
                cover_url = excluded.cover_url,
+               source = excluded.source,
+               external_url = excluded.external_url,
                tracks_json = excluded.tracks_json,
                saved_at = excluded.saved_at",
             params![
@@ -1230,7 +1482,8 @@ impl Database {
             ],
         )
         .map_err(db_err)?;
-        Ok(())
+        check_room(&tx, COUNT_ALBUMS, user_id, MAX_ALBUMS, "albums")?;
+        tx.commit().map_err(db_err)
     }
 
     pub fn remove_album(&self, user_id: &str, id: &str) -> Result<(), AppError> {
@@ -1241,20 +1494,22 @@ impl Database {
     }
 
     pub fn save_artist(&self, user_id: &str, input: SaveArtistInput) -> Result<(), AppError> {
-        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let tx = conn.transaction().map_err(db_err)?;
         let source = input.source.unwrap_or_else(|| "deezer".to_string());
-        conn.execute(
+        tx.execute(
             "INSERT INTO saved_artists (id, user_id, name, image_url, source, saved_at)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-             ON CONFLICT(id) DO UPDATE SET
-               user_id = excluded.user_id,
+             ON CONFLICT(user_id, id) DO UPDATE SET
                name = excluded.name,
                image_url = excluded.image_url,
+               source = excluded.source,
                saved_at = excluded.saved_at",
             params![input.id, user_id, input.name, input.image_url, source, now_ts()],
         )
         .map_err(db_err)?;
-        Ok(())
+        check_room(&tx, COUNT_ARTISTS, user_id, MAX_ARTISTS, "artists")?;
+        tx.commit().map_err(db_err)
     }
 
     pub fn remove_artist(&self, user_id: &str, id: &str) -> Result<(), AppError> {
@@ -1273,8 +1528,11 @@ impl Database {
 
     /// Without a code this device also forgets what it last synced: it can go its own way, and
     /// syncing again later then joins both libraries instead of deleting anything.
-    pub fn set_sync_code(&self, code: Option<&str>) -> Result<(), AppError> {
+    pub fn set_sync_code(&self, code: Option<&str>, wanted: &dyn Fn() -> bool) -> Result<(), AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        if !wanted() {
+            return Ok(());
+        }
         match code {
             Some(code) => conn.execute("INSERT OR REPLACE INTO settings (key, value) VALUES ('sync_code', ?1)", params![code]),
             None => conn
@@ -1285,21 +1543,31 @@ impl Database {
         Ok(())
     }
 
-    /// Replaces the library with what `merge` makes of it, in one step, so nothing the person does
-    /// meanwhile is lost. Returns the new library and whether it differs.
-    pub fn sync_library(
+    pub fn export(&self, user_id: &str) -> Result<Value, AppError> {
+        let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        export_library(&conn, user_id)
+    }
+
+    /// Turns the library from `before` into `after`, if it's still `before`: otherwise the person
+    /// changed something meanwhile and nothing happens (`None`). `wanted` is asked at the last
+    /// moment whether to go on. Returns the new library and whether it differs.
+    pub fn replace_library(
         &self,
         user_id: &str,
-        merge: impl FnOnce(&Value) -> Value,
-    ) -> Result<(Value, bool), AppError> {
+        before: &Value,
+        after: &Value,
+        wanted: &dyn Fn() -> bool,
+    ) -> Result<Option<(Value, bool)>, AppError> {
         let mut conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
         let tx = conn.transaction().map_err(db_err)?;
-        let before = export_library(&tx, user_id)?;
-        import_library(&tx, user_id, &before, &merge(&before))?;
-        let after = export_library(&tx, user_id)?;
+        if !wanted() || export_library(&tx, user_id)? != *before {
+            return Ok(None);
+        }
+        import_library(&tx, user_id, before, after)?;
+        let now = export_library(&tx, user_id)?;
         tx.commit().map_err(db_err)?;
-        let changed = before != after;
-        Ok((after, changed))
+        let changed = *before != now;
+        Ok(Some((now, changed)))
     }
 
     /// The version and content the sync server held after the last sync with this address.
@@ -1314,8 +1582,12 @@ impl Database {
         Ok(row.and_then(|(tag, doc)| Some((tag, serde_json::from_str(&doc).ok()?))))
     }
 
-    pub fn set_sync_base(&self, id: &str, tag: &str, doc: &Value) -> Result<(), AppError> {
+    /// Nothing is kept once `wanted` says no.
+    pub fn set_sync_base(&self, id: &str, tag: &str, doc: &Value, wanted: &dyn Fn() -> bool) -> Result<(), AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        if !wanted() {
+            return Ok(());
+        }
         conn.execute(
             "INSERT OR REPLACE INTO sync_base (id, tag, doc) SELECT ?1, ?2, ?3
              WHERE NOT EXISTS (SELECT 1 FROM sync_base WHERE id = ?1 AND tag = ?2)",
@@ -1346,14 +1618,14 @@ impl Database {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
         let mut stmt = conn
             .prepare(
-                "SELECT n.id, COALESCE(u.name, 'Someone'), n.user_id = ?2, n.at_sec, n.body, n.created_at
-                 FROM song_notes n LEFT JOIN users u ON u.id = n.user_id
-                 WHERE n.song_key = ?1
+                "SELECT n.id, COALESCE(substr(u.name, 1, ?4), 'Someone'), n.user_id = ?2, n.at_sec, n.body, n.created_at
+                 FROM (SELECT * FROM song_notes WHERE song_key = ?1 ORDER BY user_id = ?2 DESC, created_at DESC LIMIT ?3) n
+                 LEFT JOIN users u ON u.id = n.user_id
                  ORDER BY n.at_sec IS NULL, n.at_sec, n.created_at",
             )
             .map_err(db_err)?;
         let rows = stmt
-            .query_map(params![song_key, viewer_id], |r| {
+            .query_map(params![song_key, viewer_id, NOTES_SHOWN, MAX_NAME as i64], |r| {
                 Ok(SongNote {
                     id: r.get(0)?,
                     author: r.get(1)?,
@@ -1369,6 +1641,16 @@ impl Database {
 
     pub fn add_song_note(&self, song_key: &str, user_id: &str, at_sec: Option<u32>, body: &str) -> Result<(), AppError> {
         let conn = self.conn.lock().map_err(|_| AppError::Internal("DB lock poisoned".into()))?;
+        let (all, here): (i64, i64) = conn
+            .query_row(
+                "SELECT COUNT(*), COUNT(*) FILTER (WHERE song_key = ?2) FROM song_notes WHERE user_id = ?1",
+                params![user_id, song_key],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .map_err(db_err)?;
+        if all >= MAX_NOTES || here >= MAX_NOTES_PER_SONG {
+            return Err(AppError::BadRequest("You have too many notes here. Delete one first".into()));
+        }
         conn.execute(
             "INSERT INTO song_notes (id, song_key, user_id, at_sec, body, created_at) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![Uuid::new_v4().to_string(), song_key, user_id, at_sec, body, now_ts()],
@@ -1398,12 +1680,15 @@ impl Database {
         let mut scores: HashMap<String, (String, f64)> = HashMap::new();
         let mut known_titles: HashSet<String> = HashSet::new();
         let mut add_artist = |raw: &str, weight: f64| {
-            for part in raw.split([',', '&', ';']) {
+            for part in raw.split([',', '&', ';']).take(MAX_ARTIST_PARTS) {
                 let name = part.trim();
-                if name.len() < 2 {
+                if name.len() < 2 || name.len() > MAX_ARTIST_BYTES {
                     continue;
                 }
                 let key = name.to_lowercase();
+                if scores.len() >= MAX_TASTE && !scores.contains_key(&key) {
+                    continue;
+                }
                 let entry = scores.entry(key).or_insert_with(|| (name.to_string(), 0.0));
                 entry.1 += weight;
             }
@@ -1412,7 +1697,7 @@ impl Database {
         // 1. Recent play history (strongest recency signal)
         {
             let mut stmt = conn
-                .prepare("SELECT track_json FROM play_history WHERE user_id = ?1 ORDER BY id DESC LIMIT 120")
+                .prepare("SELECT track_json FROM play_history WHERE user_id = ?1 AND length(track_json) < 20000 ORDER BY id DESC LIMIT 120")
                 .map_err(db_err)?;
             let rows = stmt
                 .query_map(params![user_id], |row| row.get::<_, String>(0))
@@ -1433,7 +1718,7 @@ impl Database {
         // 2. Liked tracks
         {
             let mut stmt = conn
-                .prepare("SELECT track_json FROM user_liked_tracks WHERE user_id = ?1 ORDER BY liked_at DESC LIMIT 600")
+                .prepare("SELECT track_json FROM user_liked_tracks WHERE user_id = ?1 AND length(track_json) < 20000 ORDER BY liked_at DESC LIMIT 600")
                 .map_err(db_err)?;
             let rows = stmt
                 .query_map(params![user_id], |row| row.get::<_, String>(0))
@@ -1453,7 +1738,7 @@ impl Database {
         // 3. Saved / followed artists
         {
             let mut stmt = conn
-                .prepare("SELECT name FROM saved_artists WHERE user_id = ?1")
+                .prepare("SELECT name FROM saved_artists WHERE user_id = ?1 ORDER BY saved_at DESC LIMIT 1000")
                 .map_err(db_err)?;
             let rows = stmt
                 .query_map(params![user_id], |row| row.get::<_, String>(0))
@@ -1469,7 +1754,7 @@ impl Database {
                 .prepare(
                     "SELECT pt.track_json FROM playlist_tracks pt
                      JOIN playlists p ON p.id = pt.playlist_id
-                     WHERE p.user_id = ?1 LIMIT 400",
+                     WHERE p.user_id = ?1 AND length(pt.track_json) < 20000 LIMIT 400",
                 )
                 .map_err(db_err)?;
             let rows = stmt
@@ -1491,6 +1776,148 @@ impl Database {
             top_artists,
             known_titles,
         })
+    }
+}
+
+/// Bounds on what one library can make the taste profile count.
+const MAX_ARTIST_PARTS: usize = 8;
+const MAX_ARTIST_BYTES: usize = 200;
+const MAX_TASTE: usize = 5_000;
+
+/// The one account of a library inside an app. No real email, so no form signs in to it.
+const LOCAL_EMAIL: &str = "local";
+
+pub fn already_set_up() -> AppError {
+    AppError::Forbidden("This server is already set up. Ask its admin for an account.".into())
+}
+
+fn no_playlist() -> AppError {
+    AppError::NotFound("Playlist not found".into())
+}
+
+/// Saved albums and artists used to have one row per id for the whole server, so saving one took it
+/// away from whoever had it. Now each account has its own row.
+fn key_by_user(conn: &mut Connection) -> Result<(), AppError> {
+    for (table, columns, create) in [
+        (
+            "saved_albums",
+            "id, user_id, title, artist, cover_url, source, external_url, tracks_json, saved_at",
+            "CREATE TABLE saved_albums_new (
+                id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                title TEXT NOT NULL,
+                artist TEXT NOT NULL,
+                cover_url TEXT,
+                source TEXT NOT NULL DEFAULT 'deezer',
+                external_url TEXT,
+                tracks_json TEXT NOT NULL DEFAULT '[]',
+                saved_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, id)
+            )",
+        ),
+        (
+            "saved_artists",
+            "id, user_id, name, image_url, source, saved_at",
+            "CREATE TABLE saved_artists_new (
+                id TEXT NOT NULL,
+                user_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                image_url TEXT,
+                source TEXT NOT NULL DEFAULT 'deezer',
+                saved_at INTEGER NOT NULL,
+                PRIMARY KEY (user_id, id)
+            )",
+        ),
+    ] {
+        let done: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM pragma_table_info(?1) WHERE name = 'user_id' AND pk > 0",
+                params![table],
+                |r| r.get::<_, i64>(0).map(|n| n > 0),
+            )
+            .map_err(db_err)?;
+        if done {
+            continue;
+        }
+        let tx = conn.transaction().map_err(db_err)?;
+        tx.execute_batch(&format!(
+            "{create};
+             INSERT INTO {table}_new ({columns}) SELECT {columns} FROM {table};
+             DROP TABLE {table};
+             ALTER TABLE {table}_new RENAME TO {table};"
+        ))
+        .map_err(db_err)?;
+        tx.commit().map_err(db_err)?;
+    }
+    Ok(())
+}
+
+/// Replaces tokens that older versions stored as they are. People stay signed in.
+fn hash_sessions(conn: &mut Connection) -> Result<(), AppError> {
+    let plain: Vec<String> = conn
+        .prepare("SELECT token FROM sessions WHERE substr(token, 1, ?1) != ?2")
+        .and_then(|mut stmt| {
+            stmt.query_map(params![HASHED.len() as i64, HASHED], |r| r.get(0))?.collect::<Result<_, _>>()
+        })
+        .map_err(db_err)?;
+    if plain.is_empty() {
+        return Ok(());
+    }
+    // Overwrite the old tokens in the file, instead of only marking their space as free.
+    conn.execute_batch("PRAGMA secure_delete = ON;").map_err(db_err)?;
+    let tx = conn.transaction().map_err(db_err)?;
+    for token in plain {
+        tx.execute("UPDATE sessions SET token = ?1 WHERE token = ?2", params![stored(&token), token])
+            .map_err(db_err)?;
+    }
+    tx.commit().map_err(db_err)?;
+    let _ = conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()));
+    conn.execute_batch("PRAGMA secure_delete = OFF;").map_err(db_err)
+}
+
+/// Makes what somebody saves fit to store.
+impl CreatePlaylistInput {
+    pub fn clean(&mut self) -> Result<(), AppError> {
+        limits::cut_text(&mut self.title);
+        limits::cut_option(&mut self.subtitle);
+        if let Some(text) = &mut self.description {
+            limits::cut(text, 2000);
+        }
+        if let Some(source) = &mut self.source {
+            limits::cut(source, 32);
+        }
+        self.cover_url = limits::safe_cover(self.cover_url.take());
+        self.external_url = limits::safe_link(self.external_url.take());
+        self.tracks.iter_mut().flatten().try_for_each(limits::clean_track)
+    }
+}
+
+impl SaveAlbumInput {
+    pub fn clean(&mut self) -> Result<(), AppError> {
+        limits::check_id(&self.id)?;
+        limits::cut_text(&mut self.title);
+        limits::cut_text(&mut self.artist);
+        if let Some(source) = &mut self.source {
+            limits::cut(source, 32);
+        }
+        self.cover_url = limits::safe_cover(self.cover_url.take());
+        self.external_url = limits::safe_link(self.external_url.take());
+        if let Some(tracks) = &mut self.tracks {
+            tracks.truncate(MAX_ALBUM_TRACKS);
+        }
+        self.tracks.iter_mut().flatten().try_for_each(limits::clean_track)
+    }
+}
+
+impl SaveArtistInput {
+    pub fn clean(&mut self) -> Result<(), AppError> {
+        limits::check_id(&self.id)?;
+        limits::cut_text(&mut self.name);
+        if let Some(source) = &mut self.source {
+            limits::cut(source, 32);
+        }
+        self.image_url = limits::safe_cover(self.image_url.take());
+        Ok(())
     }
 }
 
