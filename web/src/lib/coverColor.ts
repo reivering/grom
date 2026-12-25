@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { showableCover } from './covers';
 
 const cache = new Map<string, string>();
 const FALLBACK = 'rgb(64, 64, 64)';
@@ -61,7 +62,8 @@ function extract(img: HTMLImageElement): string {
   return `hsl(${Math.round(h * 360)}, ${Math.round(outS * 100)}%, ${Math.round(outL * 100)}%)`;
 }
 
-export function useCoverColor(url: string | null | undefined): string {
+export function useCoverColor(cover: string | null | undefined): string {
+  const url = showableCover(cover);
   const [color, setColor] = useState<string>(() => (url && cache.get(url)) || FALLBACK);
 
   useEffect(() => {

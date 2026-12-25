@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { X } from 'lucide-react';
 
-type Native = { appVersion?: () => string; checkUpdate?: () => void; installUpdate?: (url: string) => void };
+type Native = { appVersion?: () => string; checkUpdate?: () => void; installUpdate?: (version: string) => void };
 const DISMISSED_KEY = 'grom_update_dismissed';
 
 /** True when version a is newer than b ("0.2.10" > "0.2.9"). */
@@ -16,7 +16,7 @@ export function isNewer(a: string, b: string): boolean {
 
 // Android app only: the APK bundles the web UI, so new features need a new APK.
 export function UpdateBanner() {
-  const [update, setUpdate] = useState<{ version: string; url: string } | null>(null);
+  const [update, setUpdate] = useState<{ version: string } | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
@@ -27,7 +27,7 @@ export function UpdateBanner() {
     w.__gromLatest = (tag) => {
       const version = tag.replace(/^v/, '');
       if (!isNewer(version, current) || localStorage.getItem(DISMISSED_KEY) === version) return;
-      setUpdate({ version, url: `https://github.com/reivering/grom/releases/download/${tag}/grom-android.apk` });
+      setUpdate({ version });
     };
     w.__gromUpdate = () => setBusy(false);
     native.checkUpdate();
@@ -42,7 +42,7 @@ export function UpdateBanner() {
         className="px-3 py-1.5 rounded-full bg-black text-white font-semibold disabled:opacity-50"
         onClick={() => {
           setBusy(true);
-          (window as unknown as { GromNative: Native }).GromNative.installUpdate!(update.url);
+          (window as unknown as { GromNative: Native }).GromNative.installUpdate!(update.version);
         }}
       >
         {busy ? 'Downloading…' : 'Update'}

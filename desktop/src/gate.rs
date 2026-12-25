@@ -11,7 +11,7 @@ use tao::event_loop::EventLoopProxy;
 pub enum View { Html(String), Url(String) }
 /// Sent on the channel when the sign-in page has finished loading /embed/done.
 pub const DONE: &str = "__publik_done__";
-/// Sent when the person picks publik on Grom's first screen.
+/// Sent when the person picks publik on Grom's first screen (web/src/api.ts, startLocalMode).
 pub const START: &str = "__publik_start__";
 /// Grom's own page. WebView2 has no custom schemes: wry serves them at this address there, but load_url does not translate.
 pub const HOME: &str = if cfg!(windows) { "http://grom.localhost/index.html" } else { "grom://localhost/index.html" };

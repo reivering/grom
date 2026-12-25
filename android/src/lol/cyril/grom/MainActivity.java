@@ -4,8 +4,12 @@ import android.annotation.SuppressLint;
 import android.app.Activity;
 import android.content.ClipData;
 import android.app.PendingIntent;
+import android.content.BroadcastReceiver;
+import android.content.Context;
 import android.content.Intent;
+import android.content.pm.PackageInfo;
 import android.content.pm.PackageInstaller;
+import android.content.pm.Signature;
 import android.window.OnBackInvokedCallback;
 import android.window.OnBackInvokedDispatcher;
 import android.webkit.ValueCallback;
@@ -32,18 +36,25 @@ import android.webkit.WebView;
 import android.webkit.WebViewClient;
 import android.widget.FrameLayout;
 
+import java.io.File;
+import java.io.FileInputStream;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.Map;
 
 public class MainActivity extends Activity {
     private static final String APP_HOST = "appassets.androidplatform.net";
     private static final int FILE_CHOOSER_REQUEST = 4201;
     private WebView webView;
+    /** The page in webView is Grom's own. Only then does the bridge do anything. */
+    private volatile boolean ownPage;
     private PublikGate gate; // null unless the sign-in is open
 
     static { System.loadLibrary("grom_backend"); }
@@ -58,6 +69,7 @@ public class MainActivity extends Activity {
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+        current = this;
 
         Window window = getWindow();
         window.setStatusBarColor(Color.BLACK);
@@ -156,13 +168,15 @@ public class MainActivity extends Activity {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest request) {
                 Uri uri = request.getUrl();
-                if (APP_HOST.equals(uri.getHost())) {
+                if (isOwn(uri)) {
                     if ("/__local".equals(uri.getPath())) return serveLocalBackend();
-                    if ("/__signout".equals(uri.getPath())) {
+                    // A cover can have any address, these too. A picture can't make a POST with a header,
+                    // nor open a page.
+                    if ("/__signout".equals(uri.getPath()) && isFromPage(request)) {
                         Publik.signOut(MainActivity.this);
                         return text(200, "OK", "application/json", "{}");
                     }
-                    if ("/__publik".equals(uri.getPath())) {
+                    if ("/__publik".equals(uri.getPath()) && request.isForMainFrame()) {
                         runOnUiThread(() -> openGate(root));
                         return text(200, "OK", "text/html", "<body style=background:#000>");
                     }
@@ -171,9 +185,25 @@ public class MainActivity extends Activity {
                 return super.shouldInterceptRequest(view, request);
             }
 
+            /** Only Grom's own page opens in here; every other link goes to the browser. */
+            @Override
+            public boolean shouldOverrideUrlLoading(WebView view, WebResourceRequest request) {
+                Uri uri = request.getUrl();
+                if (isOwn(uri)) return false;
+                if (request.isForMainFrame() && ("https".equals(uri.getScheme()) || "http".equals(uri.getScheme()))) {
+                    try {
+                        startActivity(new Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE));
+                    } catch (android.content.ActivityNotFoundException e) {
+                        Toast.makeText(MainActivity.this, "No browser to open this link", Toast.LENGTH_SHORT).show();
+                    }
+                }
+                return true;
+            }
+
             @Override
             public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
                 super.onPageStarted(view, url, favicon);
+                ownPage = isOwn(Uri.parse(url));
                 view.evaluateJavascript("window.GromAndroid = true;", null);
             }
         });
@@ -194,11 +224,22 @@ public class MainActivity extends Activity {
         }
     }
 
+    private static boolean isOwn(Uri uri) {
+        return "https".equals(uri.getScheme()) && APP_HOST.equals(uri.getHost());
+    }
+
+    private static boolean isFromPage(WebResourceRequest request) {
+        if (!"POST".equals(request.getMethod())) return false;
+        for (String name : request.getRequestHeaders().keySet()) if (name.equalsIgnoreCase("X-Grom")) return true;
+        return false;
+    }
+
     /** Grom's page, with the code of a scanned sync QR code (grom://sync/CODE) if the app was opened by one. */
     private static String home(Intent intent) {
         Uri link = Intent.ACTION_VIEW.equals(intent.getAction()) ? intent.getData() : null;
-        String code = link == null || link.getLastPathSegment() == null ? "" : link.getLastPathSegment().replaceAll("[^0-9A-Z-]", "");
-        return "https://" + APP_HOST + "/index.html" + (code.isEmpty() ? "" : "#sync=" + code);
+        String code = link == null || !"sync".equals(link.getHost()) ? null : link.getLastPathSegment();
+        boolean valid = code != null && code.matches("[0-9A-Z]{4}(-[0-9A-Z]{4}){4}");
+        return "https://" + APP_HOST + "/index.html" + (valid ? "#sync=" + code : "");
     }
 
     /** Sign in with publik, picked on Grom's first screen. Grom opens again after it, signed in or not. */
@@ -336,6 +377,7 @@ public class MainActivity extends Activity {
     private class PlaybackBridge {
         @JavascriptInterface
         public void updateMedia(String json) {
+            if (!ownPage) return;
             PlaybackService.Info info = new PlaybackService.Info();
             try {
                 org.json.JSONObject o = new org.json.JSONObject(json);
@@ -364,6 +406,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public void stop() {
+            if (!ownPage) return;
             runOnUiThread(() -> PlaybackService.stop(MainActivity.this));
         }
 
@@ -379,6 +422,7 @@ public class MainActivity extends Activity {
         /** Read the latest release tag from GitHub's redirect (no API rate limit), reply via window.__gromLatest. */
         @JavascriptInterface
         public void checkUpdate() {
+            if (!ownPage) return;
             new Thread(() -> {
                 try {
                     HttpURLConnection c = (HttpURLConnection) new URL("https://github.com/reivering/grom/releases/latest").openConnection();
@@ -397,10 +441,11 @@ public class MainActivity extends Activity {
             }).start();
         }
 
-        /** Download the APK at url and hand it to the system installer (same signing key = in-place update). */
+        /** Download the APK of a Grom release and hand it to the system installer (in-place update). */
         @JavascriptInterface
-        public void installUpdate(String url) {
-            if (!url.startsWith("https://github.com/reivering/grom/releases/")) return;
+        public void installUpdate(String version) {
+            // Only a version, so the page can't point this at another file.
+            if (!ownPage || !version.matches("[0-9]{1,4}(\\.[0-9]{1,4}){1,3}")) return;
             if (Build.VERSION.SDK_INT >= 26 && !getPackageManager().canRequestPackageInstalls()) {
                 runOnUiThread(() -> {
                     Toast.makeText(MainActivity.this, "Allow Grom to install updates, then tap Update again", Toast.LENGTH_LONG).show();
@@ -412,20 +457,28 @@ public class MainActivity extends Activity {
             }
             new Thread(() -> {
                 PackageInstaller installer = getPackageManager().getPackageInstaller();
+                File apk = new File(getCacheDir(), "update.apk");
                 int id = -1;
                 try {
-                    id = installer.createSession(new PackageInstaller.SessionParams(
-                            PackageInstaller.SessionParams.MODE_FULL_INSTALL));
+                    HttpURLConnection conn = (HttpURLConnection) new URL(
+                            "https://github.com/reivering/grom/releases/download/v" + version + "/grom-android.apk").openConnection();
+                    try (InputStream in = conn.getInputStream(); OutputStream out = new FileOutputStream(apk)) {
+                        copy(in, out);
+                    }
+                    if (!isGrom(apk)) throw new IOException("Not an update of this app");
+                    PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(
+                            PackageInstaller.SessionParams.MODE_FULL_INSTALL);
+                    params.setAppPackageName(getPackageName());
+                    id = installer.createSession(params);
+                    installSession = id;
                     try (PackageInstaller.Session session = installer.openSession(id)) {
-                        HttpURLConnection conn = (HttpURLConnection) new URL(url).openConnection();
-                        try (InputStream in = conn.getInputStream();
-                             OutputStream out = session.openWrite("grom.apk", 0, conn.getContentLengthLong())) {
-                            byte[] buf = new byte[65536];
-                            for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+                        try (InputStream in = new FileInputStream(apk);
+                             OutputStream out = session.openWrite("grom.apk", 0, apk.length())) {
+                            copy(in, out);
                             session.fsync(out);
                         }
-                        Intent status = new Intent(MainActivity.this, MainActivity.class).setAction(ACTION_INSTALL_STATUS);
-                        PendingIntent pi = PendingIntent.getActivity(MainActivity.this, 0, status,
+                        Intent status = new Intent(MainActivity.this, InstallStatus.class);
+                        PendingIntent pi = PendingIntent.getBroadcast(MainActivity.this, 0, status,
                                 PendingIntent.FLAG_UPDATE_CURRENT | (Build.VERSION.SDK_INT >= 31 ? PendingIntent.FLAG_MUTABLE : 0));
                         session.commit(pi.getIntentSender());
                     }
@@ -433,12 +486,57 @@ public class MainActivity extends Activity {
                     if (id != -1) installer.abandonSession(id);
                     runOnUiThread(() -> Toast.makeText(MainActivity.this, "Update download failed", Toast.LENGTH_LONG).show());
                     updateDone("failed");
+                } finally {
+                    apk.delete();
                 }
             }).start();
         }
     }
 
-    private static final String ACTION_INSTALL_STATUS = "lol.cyril.grom.INSTALL_STATUS";
+    private static void copy(InputStream in, OutputStream out) throws IOException {
+        byte[] buf = new byte[65536];
+        for (int n; (n = in.read(buf)) > 0; ) out.write(buf, 0, n);
+    }
+
+    /** Whether the file is this app, signed with the same key as the one that is running. */
+    private boolean isGrom(File apk) throws PackageManager.NameNotFoundException {
+        PackageManager pm = getPackageManager();
+        int flags = Build.VERSION.SDK_INT >= 28 ? PackageManager.GET_SIGNING_CERTIFICATES : PackageManager.GET_SIGNATURES;
+        PackageInfo update = pm.getPackageArchiveInfo(apk.getPath(), flags);
+        if (update == null || !getPackageName().equals(update.packageName)) return false;
+        Signature[] theirs = signers(update), ours = signers(pm.getPackageInfo(getPackageName(), flags));
+        // Some Android versions don't tell for a file. The installer compares the keys itself, too,
+        // because the update has this app's name.
+        if (theirs == null || ours == null) return true;
+        return new HashSet<>(Arrays.asList(theirs)).equals(new HashSet<>(Arrays.asList(ours)));
+    }
+
+    private static Signature[] signers(PackageInfo info) {
+        if (Build.VERSION.SDK_INT < 28) return info.signatures;
+        return info.signingInfo == null ? null : info.signingInfo.getApkContentsSigners();
+    }
+
+    /** The update being installed. */
+    private static volatile int installSession = -1;
+    /** The activity that is there, for InstallStatus. Main thread only. */
+    private static MainActivity current;
+
+    /** What the system installer says about an update. Not exported, so no other app can say it. */
+    public static class InstallStatus extends BroadcastReceiver {
+        @Override
+        public void onReceive(Context context, Intent intent) {
+            if (current == null || intent.getIntExtra(PackageInstaller.EXTRA_SESSION_ID, -2) != installSession) return;
+            int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
+            if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
+                Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
+                // setFlags: whatever else it asks for, such as access to files, is dropped.
+                if (confirm != null) current.startActivity(confirm.setFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+            } else if (status != PackageInstaller.STATUS_SUCCESS) {
+                // Includes the user tapping Cancel on the system install dialog.
+                current.updateDone("failed");
+            }
+        }
+    }
 
     private void updateDone(String result) {
         runOnUiThread(() -> {
@@ -452,16 +550,6 @@ public class MainActivity extends Activity {
         super.onNewIntent(intent);
         if (Intent.ACTION_VIEW.equals(intent.getAction())) {
             webView.loadUrl(home(intent)); // only what follows # differs: the page and the music stay
-            return;
-        }
-        if (!ACTION_INSTALL_STATUS.equals(intent.getAction())) return;
-        int status = intent.getIntExtra(PackageInstaller.EXTRA_STATUS, PackageInstaller.STATUS_FAILURE);
-        if (status == PackageInstaller.STATUS_PENDING_USER_ACTION) {
-            Intent confirm = intent.getParcelableExtra(Intent.EXTRA_INTENT);
-            if (confirm != null) startActivity(confirm.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
-        } else if (status != PackageInstaller.STATUS_SUCCESS) {
-            // Includes the user tapping Cancel on the system install dialog.
-            updateDone("failed");
         }
     }
 
@@ -479,6 +567,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        if (current == this) current = null;
         if (gate != null) gate.cancel();
         PlaybackService.listener = null;
         PlaybackService.stop(this);

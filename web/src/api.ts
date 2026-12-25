@@ -14,6 +14,10 @@ import type {
   Track,
   UserSettings,
 } from './types';
+import { safeCover } from './lib/covers';
+
+/** For new passwords; ones from before may be shorter. The server checks it too. */
+export const MIN_PASSWORD = 10;
 
 export const AUTH_TOKEN_KEY = 'grom_auth_token';
 export const SERVER_URL_KEY = 'grom_server_url';
@@ -29,13 +33,44 @@ export function isNativeApp(): boolean {
   return false;
 }
 
+function hostOf(url: string): string {
+  try {
+    return new URL(url).hostname;
+  } catch {
+    return '';
+  }
+}
+
+const isThisDevice = (host: string) => host === 'localhost' || host === '[::1]' || /^127\.[\d.]+$/.test(host);
+
+/** Only a real address counts: a name like 10.example.com can be anywhere. */
+function isPrivateHost(host: string): boolean {
+  if (isThisDevice(host)) return true;
+  return (
+    /^\d+\.\d+\.\d+\.\d+$/.test(host) &&
+    // At home, or on Tailscale (100.64.0.0 to 100.127.255.255).
+    /^(10|192\.168|172\.(1[6-9]|2\d|3[01])|100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7]))\./.test(host)
+  );
+}
+
+/** Whether others on the network could read what goes to this server, the password included. */
+export function isReadableByOthers(serverUrl: string): boolean {
+  const url = serverUrl || window.location.origin;
+  return url.startsWith('http://') && !isThisDevice(hostOf(url));
+}
+
+const PLAIN_OK_KEY = 'grom_unencrypted_ok';
+
+/** The person was told that this server's connection isn't encrypted, and wants it anyway. */
+export const isPlainAccepted = (serverUrl: string) =>
+  localStorage.getItem(PLAIN_OK_KEY) === (serverUrl || window.location.origin);
+export const acceptPlain = (serverUrl: string) =>
+  localStorage.setItem(PLAIN_OK_KEY, serverUrl || window.location.origin);
+
 export function normalizeServerUrl(raw: string): string {
   let s = raw.trim();
   if (!s) return '';
-  if (!/^https?:\/\//i.test(s)) {
-    const looksLocal = /^(localhost|127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|100\.)/i.test(s);
-    s = `${looksLocal ? 'http' : 'https'}://${s}`;
-  }
+  if (!/^https?:\/\//i.test(s)) s = `${isPrivateHost(hostOf(`http://${s}`)) ? 'http' : 'https'}://${s}`;
   s = s.replace(/\/+$/, '');
   s = s.replace(/\/api$/i, '');
   return s;
@@ -101,6 +136,26 @@ export function isLocalMode(): boolean {
   }
 }
 
+/** The apps act on these addresses only with this header: a picture or a link can't send one. */
+const FROM_GROM = { 'X-Grom': '1' };
+
+function openLocalBackend({ url, token }: { url: string; token: string }) {
+  localStorage.setItem(LOCAL_MODE_KEY, '1');
+  localStorage.setItem(SERVER_URL_KEY, url);
+  setAuthToken(token);
+}
+
+// iPhone: iOS closes the built-in backend while the app is away. It comes back at a new address
+// with a new token, which the app hands over here.
+if (isNativeApp()) {
+  (window as unknown as { __gromLocal?: unknown }).__gromLocal = async (backend: { url: string; token: string }) => {
+    if (!isLocalMode() || getServerUrl() === backend.url) return;
+    openLocalBackend(backend);
+    await renewMediaToken();
+    window.dispatchEvent(new Event('online'));
+  };
+}
+
 /** Start the built-in backend and point the app at it. Its port and token change on every launch.
  * It needs a publik account: with `signIn`, someone who has none yet gets the app's own sign-in
  * screens (/__publik), which open Grom again when they are done or go back. */
@@ -108,19 +163,18 @@ export async function startLocalMode(signIn = false): Promise<void> {
   const res = await fetch('/__local');
   if (res.status === 401 && signIn) {
     localStorage.setItem(LOCAL_MODE_KEY, '1');
-    window.location.href = '/__publik';
+    const { ipc } = window as unknown as { ipc?: { postMessage(message: string): void } };
+    if (ipc) ipc.postMessage('__publik_start__'); // the desktop app
+    else window.location.href = '/__publik';
     return new Promise(() => {}); // this page is going away
   }
   if (!res.ok) throw new Error(`Could not open the library on this device: ${await res.text()}`);
-  const { url, token } = (await res.json()) as { url: string; token: string };
-  localStorage.setItem(LOCAL_MODE_KEY, '1');
-  localStorage.setItem(SERVER_URL_KEY, url);
-  setAuthToken(token);
+  openLocalBackend(await res.json());
 }
 
 /** The app forgets its publik key. The library and downloads stay on the device. */
 export async function signOutOfPublik(): Promise<void> {
-  const res = await fetch('/__signout', { method: 'POST' });
+  const res = await fetch('/__signout', { method: 'POST', headers: FROM_GROM });
   if (!res.ok) throw new Error(`Could not sign out: ${await res.text()}`);
 }
 
@@ -131,12 +185,47 @@ export function leaveLocalMode() {
 
 export function apiUrl(path: string): string {
   if (/^https?:\/\//i.test(path)) return path;
-  const url = `${getServerUrl()}${path.startsWith('/') ? path : `/${path}`}`;
-  // The server needs a sign-in for everything, and <audio>/<img> can't send headers,
-  // so the token rides along in the URL (like Jellyfin's api_key).
-  const token = getAuthToken();
-  if (!token || !url.includes('/api/')) return url;
-  return `${url}${url.includes('?') ? '&' : '?'}token=${encodeURIComponent(token)}`;
+  return `${getServerUrl()}${path.startsWith('/') ? path : `/${path}`}`;
+}
+
+const MEDIA_TOKEN_KEY = 'grom_media_token';
+interface MediaToken {
+  token: string;
+  /** Seconds since 1970. */
+  expires_at: number;
+}
+
+function savedMediaToken(): MediaToken | null {
+  try {
+    return JSON.parse(localStorage.getItem(MEDIA_TOKEN_KEY) ?? 'null');
+  } catch {
+    return null;
+  }
+}
+
+/** <audio> and <img> can't send headers, so a token rides along in the address, where proxies and
+ * logs see it. Hence not the sign-in, but a token that opens songs and covers for a day. */
+function mediaUrl(path: string): string {
+  const url = apiUrl(path);
+  const token = savedMediaToken()?.token;
+  return token ? `${url}&token=${encodeURIComponent(token)}` : url;
+}
+
+/** Get a token for songs and covers, unless the one here still lasts a while. */
+export async function renewMediaToken(): Promise<void> {
+  const session = getAuthToken();
+  if (!session) return;
+  if ((savedMediaToken()?.expires_at ?? 0) > Date.now() / 1000 + 12 * 3600) return;
+  const save = (token: MediaToken) => {
+    // Somebody else may have signed in by now.
+    if (getAuthToken() === session) localStorage.setItem(MEDIA_TOKEN_KEY, JSON.stringify(token));
+  };
+  try {
+    save(await request<MediaToken>('/api/auth/media-token', { method: 'POST', signal: AbortSignal.timeout(8000) }));
+  } catch (err) {
+    // A server from before these tokens takes only the sign-in.
+    if ((err as { status?: number }).status === 404) save({ token: session, expires_at: 0 });
+  }
 }
 
 export async function probeServer(rawUrl: string): Promise<string> {
@@ -169,7 +258,11 @@ export async function probeServer(rawUrl: string): Promise<string> {
     if (err instanceof Error && err.message.startsWith('That address')) {
       throw err;
     }
-    throw new Error('Could not reach server. Verify the URL and that Grom is running.');
+    const hint =
+      base.startsWith('https://') && !/^https:/i.test(rawUrl.trim())
+        ? ' Grom tried https. If your server has none, put http:// in front of the address.'
+        : '';
+    throw new Error(`Could not reach server. Verify the URL and that Grom is running.${hint}`);
   } finally {
     clearTimeout(timer);
   }
@@ -185,6 +278,7 @@ export function getAuthToken(): string | null {
 
 export function setAuthToken(token: string | null) {
   try {
+    if (token !== getAuthToken()) localStorage.removeItem(MEDIA_TOKEN_KEY);
     if (token) localStorage.setItem(AUTH_TOKEN_KEY, token);
     else localStorage.removeItem(AUTH_TOKEN_KEY);
   } catch {
@@ -273,15 +367,18 @@ export async function openArtistByName(
 
 export function getTrackCoverUrl(track?: Track | null): string | null {
   if (!track) return null;
-  if (track.cover_url) return track.cover_url;
+  // Pictures kept on this device: covers of downloads and of on-device files.
+  if (track.cover_url?.startsWith('blob:')) return track.cover_url;
   // On-device files never ask the server for anything
   if (track.source === 'device') return null;
+  const cover = safeCover(track.cover_url);
+  if (cover) return cover;
   const params = new URLSearchParams();
   if (track.id) params.set('id', track.id);
   if (track.spotify_id) params.set('spotify_id', track.spotify_id);
   if (track.artist) params.set('artist', track.artist);
   if (track.title) params.set('title', track.title);
-  return apiUrl(`/api/artwork?${params.toString()}`);
+  return mediaUrl(`/api/artwork?${params.toString()}`);
 }
 
 export function buildHlsUrl(track: Track): string {
@@ -291,7 +388,7 @@ export function buildHlsUrl(track: Track): string {
   if (track.artist) params.set('artist', track.artist);
   if (track.duration_sec) params.set('duration', String(track.duration_sec));
   if (track.youtube_id) params.set('youtube_id', track.youtube_id);
-  return apiUrl(`/api/hls/playlist.m3u8?${params.toString()}`);
+  return mediaUrl(`/api/hls/playlist.m3u8?${params.toString()}`);
 }
 
 let _webmOpus: boolean | null = null;
@@ -316,15 +413,20 @@ export function buildStreamUrl(track: Track): string {
   if (track.duration_sec) params.set('duration', String(track.duration_sec));
   if (track.youtube_id) params.set('youtube_id', track.youtube_id);
   if (!canPlayWebmOpus()) params.set('compat', 'mp4');
-  return apiUrl(`/api/stream?${params.toString()}`);
+  return mediaUrl(`/api/stream?${params.toString()}`);
 }
+
+/** The server never hears of on-device files, not even their names. */
+const staysHere = (track: Track) => track.source === 'device';
 
 export const api = {
   // Timeout: on a phone with no data (or a VPN up with no network) this can hang for minutes.
   getAuthMe: () =>
-    request<{ user: AuthUser | null; has_users: boolean }>('/api/auth/me', { signal: AbortSignal.timeout(8000) }),
+    request<{ user: AuthUser | null; has_users: boolean; setup_code_required?: boolean }>('/api/auth/me', {
+      signal: AbortSignal.timeout(8000),
+    }),
 
-  register: (payload: { name: string; email: string; password: string }) =>
+  register: (payload: { name: string; email: string; password: string; setup_code?: string }) =>
     request<{ token: string; user: AuthUser }>('/api/auth/register', {
       method: 'POST',
       body: JSON.stringify(payload),
@@ -358,10 +460,12 @@ export const api = {
     }),
   getAdminOverview: () => request<AdminOverview>('/api/admin/overview'),
   clearServerCaches: () =>
-    request<{ stream_entries_cleared: number; discovery_entries_cleared: number }>(
-      '/api/admin/cache/clear',
-      { method: 'POST' },
-    ),
+    request<{
+      stream_entries_cleared: number;
+      discovery_entries_cleared: number;
+      matches_cleared?: number;
+      covers_cleared?: number;
+    }>('/api/admin/cache/clear', { method: 'POST' }),
 
   login: (payload: { email: string; password: string }) =>
     request<{ token: string; user: AuthUser }>('/api/auth/login', {
@@ -372,6 +476,7 @@ export const api = {
   logout: () =>
     request<void>('/api/auth/logout', {
       method: 'POST',
+      signal: AbortSignal.timeout(8000),
     }),
 
   completeOnboarding: () =>
@@ -512,7 +617,12 @@ export const api = {
   }) =>
     request<Track[]>('/api/discovery/autoplay', {
       method: 'POST',
-      body: JSON.stringify(payload),
+      // The server looks at this many.
+      body: JSON.stringify({
+        ...payload,
+        exclude_ids: payload.exclude_ids?.slice(-5000),
+        exclude_titles: payload.exclude_titles?.slice(-5000),
+      }),
     }),
 
   preresolve: (track: Track) =>
@@ -547,7 +657,8 @@ export const api = {
       }),
     }),
 
-  getLyrics: (track: Track) => {
+  getLyrics: async (track: Track): Promise<LyricsResponse> => {
+    if (staysHere(track)) return { synced_lyrics: null, plain_lyrics: null, instrumental: false, source: 'none' };
     const params = new URLSearchParams({
       title: track.title,
       artist: track.artist,
@@ -557,13 +668,15 @@ export const api = {
     return request<LyricsResponse>(`/api/lyrics?${params.toString()}`);
   },
 
-  getCredits: (track: Track) =>
-    request<CreditsResponse>(
-      `/api/credits?${new URLSearchParams({ title: track.title, artist: track.artist })}`
-    ),
+  getCredits: async (track: Track): Promise<CreditsResponse | null> =>
+    staysHere(track)
+      ? null
+      : request<CreditsResponse>(
+          `/api/credits?${new URLSearchParams({ title: track.title, artist: track.artist })}`
+        ),
 
-  getNotes: (track: Track) =>
-    request<SongNote[]>(`/api/notes?${new URLSearchParams({ title: track.title, artist: track.artist })}`),
+  getNotes: async (track: Track): Promise<SongNote[]> =>
+    staysHere(track) ? [] : request<SongNote[]>(`/api/notes?${new URLSearchParams({ title: track.title, artist: track.artist })}`),
   addNote: (track: Track, body: string, atSec: number | null) =>
     request<SongNote[]>('/api/notes', {
       method: 'POST',

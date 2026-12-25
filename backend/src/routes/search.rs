@@ -7,8 +7,10 @@ use serde::Deserialize;
 use crate::{
     AppState,
     error::AppError,
+    limits::{MAX_QUERY, too_many},
     models::SearchResponse,
     providers::{spotify::SpotifyResolver, ytdlp::YtDlpProvider},
+    routes::auth::User,
 };
 
 #[derive(Deserialize)]
@@ -19,6 +21,7 @@ pub struct SearchQuery {
 
 pub async fn search(
     State(state): State<AppState>,
+    User(user): User,
     Query(params): Query<SearchQuery>,
 ) -> Result<Json<SearchResponse>, AppError> {
     let q = params.q.trim();
@@ -30,6 +33,12 @@ pub async fn search(
             artists: vec![],
             resolved_link: None,
         }));
+    }
+
+    if SpotifyResolver::is_spotify_url(q) || YtDlpProvider::is_youtube_url(q) {
+        state.limits.links.take(&user.id).map_err(|wait| too_many("Too many links at once", wait))?;
+    } else if q.chars().count() > MAX_QUERY {
+        return Err(AppError::BadRequest(format!("Search for at most {MAX_QUERY} characters")));
     }
 
     // If user pasted a Spotify or YouTube URL straight into the search bar, resolve it natively

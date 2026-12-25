@@ -12,8 +12,9 @@ enum LocalBackend {
     private static let queue = DispatchQueue(label: "lol.cyril.grom.backend")
     private static var used = false // only on `queue`
     static func start(_ done: @escaping @Sendable (String) -> Void) { queue.async { used = true; done(call()) } }
-    /// iOS closes the sockets of a suspended app; open them again before the page needs them.
-    static func resume() { queue.async { if used { _ = call() } } }
+    /// iOS closes the sockets of a suspended app, and another app may have taken the port meanwhile. So the backend may
+    /// come back at a new address with a new token, which the page must have before it asks for anything.
+    static func resume(_ done: @escaping @Sendable (String) -> Void) { queue.async { if used { done(call()) } } }
     private static func call() -> String {
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         return String(cString: gromLocalBackend(dir.appendingPathComponent("library.db").path))
@@ -23,7 +24,10 @@ enum LocalBackend {
 @main struct GromApp: App {
     @StateObject private var gate = GateModel()
     @Environment(\.scenePhase) private var phase
-    init() { try? AVAudioSession.sharedInstance().setCategory(.playback) } // plays in the background and with the silent switch on
+    init() {
+        try? AVAudioSession.sharedInstance().setCategory(.playback) // plays in the background and with the silent switch on
+        try? Publik.keepOutOfBackups()
+    }
 
     var body: some Scene {
         WindowGroup {
@@ -37,10 +41,17 @@ enum LocalBackend {
             // The page behind the sync QR code (sync/worker.js) opens grom://sync/CODE. Only what follows # differs from
             // the page that is open: it and the music stay.
             .onOpenURL { url in
-                let code = url.lastPathComponent.filter { $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "-") }
+                let code = url.lastPathComponent
+                guard url.host == "sync", code.range(of: "^[0-9A-Z]{4}(-[0-9A-Z]{4}){4}\\z", options: .regularExpression) != nil else { return }
                 if let link = URL(string: "grom://localhost/index.html#sync=\(code)") { gate.web?.load(URLRequest(url: link)) }
             }
-            .onChange(of: phase) { if $0 == .active { LocalBackend.resume() } }
+            .onChange(of: phase) {
+                guard $0 == .active else { return }
+                LocalBackend.resume { reply in
+                    guard reply.hasPrefix("{") else { return }
+                    DispatchQueue.main.async { gate.web?.evaluateJavaScript("window.__gromLocal?.(\(reply)); null") }
+                }
+            }
         }
     }
 }
@@ -174,7 +185,8 @@ struct GromWebView: UIViewRepresentable {
             if url.path == "/__local", !Publik.signedIn {
                 return answer(task, 401, "Sign in with publik first")
             }
-            if url.path == "/__signout" {
+            // A cover can have any address, this one too. A picture can't make a POST with a header.
+            if url.path == "/__signout", task.request.httpMethod == "POST", task.request.value(forHTTPHeaderField: "X-Grom") != nil {
                 do { try Publik.signOut(); return answer(task, 200, "{}") } catch { return answer(task, 500, error.localizedDescription) }
             }
             if url.path == "/__local" {

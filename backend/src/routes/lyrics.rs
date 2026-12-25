@@ -4,7 +4,7 @@ use axum::{
 };
 use serde::{Deserialize, Serialize};
 
-use crate::{AppState, error::AppError};
+use crate::{AppState, error::AppError, limits::cut_query};
 
 #[derive(Deserialize)]
 pub struct LyricsQuery {
@@ -32,8 +32,9 @@ struct LrcLibItem {
 
 pub async fn get_lyrics(
     State(state): State<AppState>,
-    Query(params): Query<LyricsQuery>,
+    Query(mut params): Query<LyricsQuery>,
 ) -> Result<Json<LyricsResponse>, AppError> {
+    cut_query([&mut params.title, &mut params.artist, params.album.get_or_insert_default()]);
     let title = params.title.trim();
     let artist = params.artist.trim();
     if title.is_empty() {

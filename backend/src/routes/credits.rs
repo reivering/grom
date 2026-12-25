@@ -10,7 +10,7 @@ use axum::{
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::{AppState, error::AppError};
+use crate::{AppState, error::AppError, limits::cut_query};
 
 #[derive(Deserialize)]
 pub struct CreditsQuery {
@@ -31,7 +31,9 @@ const MB: &str = "https://musicbrainz.org/ws/2";
 // MusicBrainz asks for an identifying user agent and allows ~1 request/s.
 const UA: &str = "Grom/0.1";
 
-// shortcut: in-memory and unbounded per process, move to the database if it grows large.
+const MAX_CACHED: usize = 5_000;
+
+// shortcut: in memory and emptied when full, move to the database if that happens often.
 fn cache() -> &'static Mutex<HashMap<String, CreditsResponse>> {
     static C: OnceLock<Mutex<HashMap<String, CreditsResponse>>> = OnceLock::new();
     C.get_or_init(Default::default)
@@ -39,8 +41,9 @@ fn cache() -> &'static Mutex<HashMap<String, CreditsResponse>> {
 
 pub async fn get_credits(
     State(state): State<AppState>,
-    Query(params): Query<CreditsQuery>,
+    Query(mut params): Query<CreditsQuery>,
 ) -> Result<Json<CreditsResponse>, AppError> {
+    cut_query([&mut params.title, &mut params.artist]);
     let title = params.title.trim();
     let artist = params.artist.trim();
     if title.is_empty() {
@@ -54,7 +57,11 @@ pub async fn get_credits(
     let credits = fetch(&state.http, title, artist).await;
     // Only cache real answers, so a MusicBrainz hiccup can be retried.
     if let Some(c) = &credits {
-        cache().lock().unwrap().insert(key, c.clone());
+        let mut cache = cache().lock().unwrap();
+        if cache.len() >= MAX_CACHED {
+            cache.clear();
+        }
+        cache.insert(key, c.clone());
     }
     Ok(Json(credits.unwrap_or_default()))
 }

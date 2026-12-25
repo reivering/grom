@@ -5,6 +5,7 @@ import { CoverArt } from '../components/CoverArt';
 import { TrackList } from '../components/TrackList';
 import { DownloadButton } from '../components/DownloadButton';
 import { kvGet, kvSet, useDownloadedTracks } from '../lib/downloads';
+import { getOwner } from '../lib/owner';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
 import { useCoverColor } from '../lib/coverColor';
@@ -12,9 +13,10 @@ import type { AppView, LinkResource, PlaylistDetail, Track } from '../types';
 
 /** Fetch a page and keep a copy on the device, so it still opens with no connection. */
 async function withOfflineCopy<T>(key: string, fetcher: () => Promise<T>): Promise<T> {
+  const owner = getOwner();
   try {
     const data = await fetcher();
-    void kvSet(key, data);
+    if (getOwner() === owner) void kvSet(key, data);
     return data;
   } catch (err) {
     // Only for "no connection"; a real server error (it has a status) still shows.

@@ -1,4 +1,5 @@
 import type { Track } from '../types';
+import { safeCover } from './covers';
 
 export interface ParsedCsvTrack {
   track: Track;
@@ -167,7 +168,7 @@ export function parseMusicCsv(fileName: string, content: string): ParsedCsvFile 
       }
     }
 
-    const coverUrl = colCover !== -1 ? (cols[colCover] ?? '').trim() || null : null;
+    const coverUrl = colCover !== -1 ? safeCover((cols[colCover] ?? '').trim()) : null;
     const id = spotifyId
       ? `spotify:${spotifyId}`
       : `csv:${artist.toLowerCase()}:${title.toLowerCase()}`;

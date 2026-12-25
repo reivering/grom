@@ -8,5 +8,7 @@
       { "name": "VISITORS", "class_name": "Visitor" }
     ]
   },
+  // Requests from one visitor, counted in each Cloudflare location. Needs wrangler 4.36 or newer.
+  "ratelimits": [{ "name": "REQUESTS", "namespace_id": "4701", "simple": { "limit": 60, "period": 60 } }],
   "migrations": [{ "tag": "v1", "new_sqlite_classes": ["Library", "Visitor"] }]
 }

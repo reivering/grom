@@ -13,15 +13,16 @@ export const SyncCard: React.FC<{ onUseServer: () => void }> = ({ onUseServer })
   const { sync, syncNow } = useLibrary();
   const [busy, setBusy] = useState(false);
   const [typed, setTyped] = useState('');
+  // A code that a link or QR code brought. Anyone can make one, so it isn't used like a typed one.
+  const [linked, setLinked] = useState('');
   useEffect(
     () =>
       onScannedCode(() => {
-        setTyped(scannedCode());
+        setLinked(scannedCode());
         forgetScannedCode();
       }),
     []
   );
-  const scanned = typed !== '' && typed !== sync?.code;
 
   const link = sync?.link;
   const qr = useMemo(() => {
@@ -36,7 +37,10 @@ export const SyncCard: React.FC<{ onUseServer: () => void }> = ({ onUseServer })
     setBusy(true);
     const result = await syncNow(action);
     setBusy(false);
-    if (action.action === 'join' && result && !result.error) setTyped('');
+    if (action.action === 'join' && result && !result.error) {
+      setTyped('');
+      setLinked('');
+    }
   };
 
   return (
@@ -59,7 +63,7 @@ export const SyncCard: React.FC<{ onUseServer: () => void }> = ({ onUseServer })
         <p className="text-[13px] text-[#a7a7a7] mb-4">
           {sync?.available === false
             ? 'Your library is saved on this device only.'
-            : 'Your library is saved on this device only. Get a code here and type it on your other device to have the same playlists and likes on both. It is free, and encrypted before it leaves this device.'}
+            : 'Your library is saved on this device only. Get a code here and type it on your other device to have the same playlists and likes on both. It is free, and encrypted before it leaves this device. Only use a code from your own device: whoever made it can see and change your playlists and likes.'}
         </p>
       )}
 
@@ -67,7 +71,31 @@ export const SyncCard: React.FC<{ onUseServer: () => void }> = ({ onUseServer })
         {sync?.error ?? (sync?.code ? 'Everything is synced' : '')}
       </p>
 
-      {sync?.available && (!sync.code || scanned) && (
+      {sync?.available && linked && linked !== sync.code && (
+        <div role="alertdialog" aria-labelledby="linked-code" className="rounded-lg border border-amber-400/40 bg-amber-400/10 p-4 mb-4">
+          <h3 id="linked-code" className="text-[14px] font-semibold text-white mb-1.5">
+            Did you just scan this code on your own device?
+          </h3>
+          <p className="text-[13px] text-[#d0d0d0] mb-2">
+            A link opened Grom with the code <span className="font-semibold text-white break-all">{linked}</span>. If you use it,
+            whoever made it can see your playlists and likes, and change or delete them.
+            {sync.code && ' It also replaces the code this device syncs with now.'}
+          </p>
+          <p className="text-[13px] text-[#d0d0d0] mb-3">
+            If it came from a website, a message or someone else, don't use it.
+          </p>
+          <div className="flex flex-wrap gap-2">
+            <button autoFocus onClick={() => setLinked('')} className={BUTTON}>
+              Don't use it
+            </button>
+            <button disabled={busy} onClick={() => void run({ action: 'join', code: linked })} className={BUTTON}>
+              It's from my own device
+            </button>
+          </div>
+        </div>
+      )}
+
+      {sync?.available && !sync.code && !linked && (
         <form
           className="flex flex-wrap gap-2 mb-4"
           onSubmit={(e) => {

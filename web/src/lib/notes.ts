@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useSyncExternalStore } from 'react';
 import { api } from '../api';
+import { getOwner } from './owner';
 import type { SongNote, Track } from '../types';
 
 // One shared copy per song, so the progress bar and the notes panel make one request.
@@ -7,7 +8,8 @@ const notesBySong = new Map<string, SongNote[]>();
 const listeners = new Set<() => void>();
 const loading = new Set<string>();
 
-const songKey = (t: Track) => `${t.artist}::${t.title}`;
+// By account too: another server's notes are none of the next account's business.
+const songKey = (t: Track) => `${getOwner()}::${t.artist}::${t.title}`;
 const set = (key: string, notes: SongNote[]) => {
   notesBySong.set(key, notes);
   listeners.forEach((l) => l());

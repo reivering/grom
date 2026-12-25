@@ -1,7 +1,6 @@
 use axum::{
     Json,
     extract::{Query, State},
-    http::HeaderMap,
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -12,8 +11,9 @@ use std::{
 use crate::{
     AppState,
     error::AppError,
+    limits::{MAX_QUERY, cut, cut_query},
     models::{ArtistSummary, Track},
-    routes::auth::resolve_user_id,
+    routes::auth::User,
 };
 
 #[derive(Clone, Debug, Serialize)]
@@ -59,11 +59,12 @@ pub struct DiscoveryQuery {
 
 pub async fn get_discovery(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    User(user): User,
     Query(params): Query<DiscoveryQuery>,
 ) -> Result<Json<DiscoveryResponse>, AppError> {
-    let uid = resolve_user_id(&state, &headers)?;
-    let force_refresh = params.refresh.unwrap_or(false);
+    let uid = user.id;
+    // Asking for fresh ones too often gets the ones from before.
+    let force_refresh = params.refresh.unwrap_or(false) && state.limits.refreshes.take(&uid).is_ok();
     if !force_refresh {
         let guard = state.discovery_cache.read().await;
         if let Some(cached) = guard.get(&uid)
@@ -73,7 +74,8 @@ pub async fn get_discovery(
         }
     }
 
-    let profile = state.db.compute_taste_profile(&uid)?;
+    let who = uid.clone();
+    let profile = state.db.run(move |db| db.compute_taste_profile(&who)).await?;
     if profile.top_artists.is_empty() {
         let charts = state.deezer.get_chart_tracks(18).await.unwrap_or_default();
         return Ok(Json(DiscoveryResponse {
@@ -287,13 +289,16 @@ pub struct AutoplayRequest {
     pub limit: Option<usize>,
 }
 
+/// Of the songs in the queue, the last ones count.
+const MAX_EXCLUDED: usize = 5_000;
+
 /// Returns similar tracks for seamless Spotify-style Autoplay / Endless Radio.
 pub async fn autoplay(
     State(state): State<AppState>,
-    headers: HeaderMap,
-    Json(req): Json<AutoplayRequest>,
+    User(user): User,
+    Json(mut req): Json<AutoplayRequest>,
 ) -> Result<Json<Vec<Track>>, AppError> {
-    let uid = resolve_user_id(&state, &headers)?;
+    cut_query([&mut req.artist, &mut req.title]);
     let limit = req.limit.unwrap_or(8).clamp(1, 20);
     let primary_artist = req
         .artist
@@ -302,11 +307,16 @@ pub async fn autoplay(
         .unwrap_or(&req.artist)
         .trim();
 
-    let mut excluded_ids: HashSet<String> = req.exclude_ids.into_iter().collect();
+    let mut excluded_ids: HashSet<String> = req.exclude_ids.into_iter().rev().take(MAX_EXCLUDED).collect();
     let mut excluded_sigs: HashSet<String> = req
         .exclude_titles
         .into_iter()
-        .map(|s| s.to_lowercase())
+        .rev()
+        .take(MAX_EXCLUDED)
+        .map(|mut s| {
+            cut(&mut s, MAX_QUERY);
+            s.to_lowercase()
+        })
         .collect();
     excluded_sigs.insert(req.title.to_lowercase());
 
@@ -341,10 +351,11 @@ pub async fn autoplay(
         }
     }
 
+    let profile = state.db.run(move |db| db.compute_taste_profile(&user.id)).await.ok();
+
     // 2. Fallback to taste profile if seed artist didn't resolve
     if pool.is_empty()
-        && let Ok(profile) = state.db.compute_taste_profile(&uid)
-        && let Some(top_artist) = profile.top_artists.first()
+        && let Some(top_artist) = profile.as_ref().and_then(|p| p.top_artists.first())
         && let Ok(artists) = state.deezer.search_artists(top_artist, 1).await
         && let Some(seed) = artists.into_iter().next()
         && let Ok(radio) = state.deezer.get_artist_radio(&seed.id, 20).await
@@ -352,11 +363,7 @@ pub async fn autoplay(
         pool.extend(radio);
     }
 
-    let known_titles = state
-        .db
-        .compute_taste_profile(&uid)
-        .map(|p| p.known_titles)
-        .unwrap_or_default();
+    let known_titles = profile.map(|p| p.known_titles).unwrap_or_default();
 
     // Deduplicate, shuffle for freshness, and prefer tracks NOT already in the user's imported playlists / liked songs
     let mut per_artist: std::collections::HashMap<String, usize> = std::collections::HashMap::new();

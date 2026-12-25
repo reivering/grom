@@ -14,7 +14,7 @@ use tao::{
 };
 use wry::{
     WebContext, WebViewBuilder,
-    http::{Response, header::CONTENT_TYPE},
+    http::{Method, Request, Response, header::CONTENT_TYPE},
 };
 
 static WEB_DIST: Dir<'_> = include_dir!("$CARGO_MANIFEST_DIR/../web/dist");
@@ -71,14 +71,21 @@ fn answer(result: Result<String, String>) -> Response<Cow<'static, [u8]>> {
         .expect("valid response")
 }
 
-fn open_in_browser(url: &str) {
-    #[cfg(target_os = "linux")]
-    let cmd = ("xdg-open", vec![url]);
-    #[cfg(target_os = "macos")]
-    let cmd = ("open", vec![url]);
-    #[cfg(target_os = "windows")]
-    let cmd = ("explorer", vec![url]);
-    let _ = std::process::Command::new(cmd.0).args(cmd.1).spawn();
+/// A request that only a script of Grom's own page can make. A picture or a link asks with GET and
+/// without headers, whatever address somebody gave it.
+fn is_from_page(req: &Request<Vec<u8>>) -> bool {
+    req.method() == Method::POST && req.headers().contains_key("x-grom")
+}
+
+/// Whether a page of this address is Grom's own, and not publik's.
+fn is_home(page: &str) -> bool {
+    page.starts_with(gate::HOME.trim_end_matches("index.html"))
+}
+
+#[cfg(unix)]
+fn close_to_others(folder: &std::path::Path) {
+    use std::os::unix::fs::PermissionsExt;
+    let _ = std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o700));
 }
 
 fn main() {
@@ -95,7 +102,7 @@ fn main() {
         unsafe { std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1") };
     }
     let event_loop = EventLoopBuilder::<gate::View>::with_user_event().build();
-    // The page asks for Sign in with publik by opening /__publik; the gate thread draws it in the webview.
+    // The page asks for Sign in with publik with a message; the gate thread draws it in the webview.
     let (gate_tx, gate_rx) = std::sync::mpsc::channel::<String>();
     let proxy = event_loop.create_proxy();
     std::thread::spawn(move || gate::WindowGate { proxy, rx: gate_rx, opened: false }.run());
@@ -113,6 +120,9 @@ fn main() {
         .unwrap_or_else(|| std::path::PathBuf::from("."))
         .join("grom-desktop");
     let _ = std::fs::create_dir_all(&data_dir);
+    // The library and what the page stores, sign-ins included.
+    #[cfg(unix)]
+    close_to_others(&data_dir);
     let downloads_dir = data_dir.join("downloads");
     let library_db = data_dir.join("library.db");
     // Linux: WebKitGTK can't play blob: audio, so downloads live on disk and play from a
@@ -132,17 +142,13 @@ fn main() {
         .with_background_color((0, 0, 0, 255))
         .with_initialization_script(&init_script)
         .with_custom_protocol("grom".into(), {
-          let tx = gate_tx.clone();
           move |_id, req| {
             if req.uri().path().starts_with(downloads::PREFIX) {
                 downloads::handle(&downloads_dir, &req)
             } else if req.uri().path() == "/__local" {
                 start_local(&library_db)
-            } else if req.uri().path() == "/__signout" {
+            } else if req.uri().path() == "/__signout" && is_from_page(&req) {
                 answer(publik::sign_out().map(|()| "{}".into()))
-            } else if req.uri().path() == "/__publik" {
-                let _ = tx.send(gate::START.into());
-                Response::builder().header(CONTENT_TYPE, "text/html").body(Cow::Borrowed(b"<body style=background:#000>".as_slice())).expect("valid response")
             } else {
                 serve_asset(req.uri().path())
             }
@@ -151,7 +157,12 @@ fn main() {
         .with_url(gate::HOME)
         .with_ipc_handler({
             let tx = gate_tx.clone();
-            move |req| { let _ = tx.send(req.into_body()); }
+            move |req| {
+                // Grom's page starts the sign-in; the screens and publik's page only answer it.
+                if req.body() != gate::START || is_home(&req.uri().to_string()) {
+                    let _ = tx.send(req.into_body());
+                }
+            }
         })
         .with_on_page_load_handler(move |event, url| {
             if matches!(event, wry::PageLoadEvent::Finished) && url.starts_with("https://publikhq.com/embed/done") {
@@ -161,7 +172,7 @@ fn main() {
         // Links the app opens in a new window (e.g. "Open in Spotify") go to the system browser.
         .with_new_window_req_handler(|url| {
             if url.starts_with("https://") || url.starts_with("http://") {
-                open_in_browser(&url);
+                publik::open_in_browser(&url);
             }
             false
         })
@@ -195,4 +206,25 @@ fn main() {
             *control_flow = ControlFlow::Exit;
         }
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_and_links_control_nothing() {
+        let req = |method: Method, header: &str| Request::builder().method(method).header(header, "1").body(vec![]).unwrap();
+        assert!(is_from_page(&req(Method::POST, "X-Grom")));
+        assert!(!is_from_page(&req(Method::GET, "X-Grom")));
+        assert!(!is_from_page(&req(Method::POST, "Accept")));
+    }
+
+    #[test]
+    fn only_groms_page_starts_the_sign_in() {
+        assert!(is_home(gate::HOME));
+        for page in ["https://publikhq.com/embed/done", "about:blank", "grom://localhost.evil.example/", "http://grom.localhost.evil/"] {
+            assert!(!is_home(page), "{page}");
+        }
+    }
 }

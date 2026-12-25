@@ -2,6 +2,7 @@ import React, { useState } from 'react';
 import { MessageSquare, Trash2 } from 'lucide-react';
 import { usePlayer, usePlayerProgress } from '../context/PlayerContext';
 import { formatTime } from '../lib/format';
+import { isDeviceTrack } from '../lib/localFiles';
 import { useSongNotes } from '../lib/notes';
 
 /** Notes friends on this server left on the playing song, and a box to add one. */
@@ -16,7 +17,8 @@ export const SongNotes: React.FC<{ className?: string }> = ({ className = '' }) 
   const [error, setError] = useState<string | null>(null);
   const [sending, setSending] = useState(false);
 
-  if (!currentTrack) return null;
+  // Notes go to the server, and on-device files stay on this device, their names included.
+  if (!currentTrack || isDeviceTrack(currentTrack)) return null;
 
   const submit = async () => {
     const text = body.trim();

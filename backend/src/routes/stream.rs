@@ -1,5 +1,5 @@
 use axum::{
-    Json,
+    Extension, Json,
     body::{Body, Bytes},
     extract::{Query, State},
     http::{HeaderMap, HeaderValue, StatusCode, header},
@@ -9,7 +9,8 @@ use futures_util::{StreamExt, TryStreamExt};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::{
-    sync::{Arc, OnceLock},
+    collections::HashMap,
+    sync::{Arc, Mutex, OnceLock},
     time::{Duration, Instant},
 };
 use url::Url;
@@ -17,7 +18,10 @@ use url::Url;
 use crate::{
     AppState,
     error::AppError,
+    limits::{Limiter, MAX_QUERY, cut, is_youtube_id, too_many},
     providers::innertube::{DirectAudioStream, VISIONOS_USER_AGENT},
+    routes::auth::{LinkToken, User},
+    secret,
 };
 
 #[derive(Clone, Debug)]
@@ -34,9 +38,18 @@ const HEAD_BYTES: u64 = 256 * 1024;
 /// Smaller first chunk on cold (uncached) starts so the first audio frame arrives faster.
 const FIRST_CHUNK_SIZE: u64 = 256 * 1024;
 
+/// Tracks whose audio address is remembered.
+const MAX_CACHED: usize = 5_000;
+/// How long finding a track's audio may take, and how long a failure counts for everyone who
+/// asks for the same one. Short: the player tries again by itself.
+const LOOKUP_TIMEOUT: Duration = Duration::from_secs(45);
+const FAILURE_TTL: Duration = Duration::from_secs(4);
+
+/// Lookups that just failed, by cache key: whether YouTube was too busy, and what went wrong.
+pub type FailedLookups = Arc<Mutex<HashMap<String, (Instant, bool, String)>>>;
+
 #[derive(Deserialize)]
 pub struct StreamParams {
-    pub id: Option<String>,
     pub title: String,
     pub artist: Option<String>,
     pub duration: Option<u64>,
@@ -57,18 +70,58 @@ impl StreamParams {
         self.compat.as_deref() == Some("mp4")
     }
 
+    /// The video asked for, if it can be one.
+    fn video(&self) -> Option<&str> {
+        self.youtube_id.as_deref().filter(|id| is_youtube_id(id))
+    }
+
+    /// Everything that decides which audio this is, and nothing else: what one person's request
+    /// finds is what everybody with the same key gets. Not the `id` the app uses for the song.
     fn cache_key(&self) -> String {
-        let artist = self.artist.as_deref().unwrap_or("");
-        self.id
-            .clone()
-            .filter(|s| !s.is_empty())
-            .or_else(|| self.youtube_id.as_ref().map(|y| format!("yt:{y}")))
-            .unwrap_or_else(|| format!("q:{}:{}", artist.to_lowercase(), self.title.to_lowercase()))
+        match self.video() {
+            Some(id) => format!("yt:{id}"),
+            None => self.match_key(),
+        }
+    }
+
+    /// The song by what it is searched with. Recordings of other lengths are other songs.
+    fn match_key(&self) -> String {
+        let mut artist = self.artist.as_deref().unwrap_or("").trim().to_lowercase();
+        let mut title = self.title.trim().to_lowercase();
+        cut(&mut artist, MAX_QUERY);
+        cut(&mut title, MAX_QUERY);
+        let tens = self.duration.map_or(0, |d| (d + 5) / 10);
+        format!("q:{}", secret::sha256(format!("{artist}\u{1f}{title}\u{1f}{tens}").as_bytes()))
     }
 }
 
+/// The video remembered for a song, so playing it takes no search.
+fn matched_video(state: &AppState, params: &StreamParams) -> Option<String> {
+    state.db.get_track_match(&params.match_key()).ok().flatten().filter(|id| is_youtube_id(id))
+}
+
+/// The same from older versions, which didn't keep songs of other lengths apart. So it only counts
+/// if the video is as long as the song.
+fn old_match(state: &AppState, params: &StreamParams) -> Option<String> {
+    let artist = params.artist.as_deref().unwrap_or("").trim().to_lowercase();
+    let key = format!("{artist}\u{1f}{}", params.title.trim().to_lowercase());
+    state.db.get_track_match(&key).ok().flatten().filter(|id| is_youtube_id(id))
+}
+
+/// Finds a track's audio. `who` pays for it when it isn't known yet.
 async fn resolve_direct(
     state: &AppState,
+    who: &str,
+    params: &StreamParams,
+    force_refresh: bool,
+) -> Result<(DirectAudioStream, bool), AppError> {
+    resolve_within(state, who, &state.limits.lookups, params, force_refresh).await
+}
+
+async fn resolve_within(
+    state: &AppState,
+    who: &str,
+    limit: &Limiter,
     params: &StreamParams,
     force_refresh: bool,
 ) -> Result<(DirectAudioStream, bool), AppError> {
@@ -85,6 +138,7 @@ async fn resolve_direct(
     if !force_refresh && let Some(hit) = cached().await {
         return Ok((hit, true));
     }
+    limit.take(who).map_err(|wait| too_many("Too many songs at once", wait))?;
 
     // Wait for any in-flight lookup of the same track, then re-check the cache.
     let lock = {
@@ -92,52 +146,98 @@ async fn resolve_direct(
         locks.retain(|_, l| Arc::strong_count(l) > 1);
         locks.entry(key.clone()).or_default().clone()
     };
-    let _guard = lock.lock().await;
+    let slow = || AppError::Upstream("YouTube takes too long to answer".into());
+    let _guard = tokio::time::timeout(LOOKUP_TIMEOUT, lock.lock()).await.map_err(|_| slow())?;
     if !force_refresh && let Some(hit) = cached().await {
         return Ok((hit, true));
+    }
+    if let Some((busy, error)) = just_failed(&state.failed_lookups, &key) {
+        return Err(if busy { AppError::TooManyRequests(error) } else { AppError::Upstream(error) });
     }
 
     if force_refresh {
         state.innertube.reset_visitor().await;
     }
-    let direct = if let Some(yt_id) = params.youtube_id.as_ref().filter(|s| !s.is_empty()) {
-        state.innertube.get_direct_audio(yt_id).await?
-    } else {
-        let artist = params.artist.as_deref().unwrap_or("");
-        // A song we've matched before: skip the search and go straight to its video.
-        let mkey = match_key(artist, &params.title);
-        let remembered = match state.db.get_track_match(&mkey).ok().flatten() {
-            Some(vid) => state.innertube.get_direct_audio(&vid).await.ok(),
-            None => None,
-        };
-        match remembered {
-            Some(direct) => direct,
-            None => {
-                let direct = state
-                    .innertube
-                    .resolve_playable_audio(artist, &params.title, params.duration)
-                    .await?;
-                if let Err(e) = state.db.save_track_match(&mkey, &direct.youtube_id) {
-                    tracing::warn!(error = %e, "failed to remember track match");
-                }
-                direct
+    // A song we've matched before: skip the search and go straight to its video.
+    let known = params.video().map(String::from);
+    let searched = known.is_none();
+    let known = known.or_else(|| matched_video(state, params));
+    let direct = tokio::time::timeout(LOOKUP_TIMEOUT, async {
+        if let Some(video) = &known {
+            let direct = state.innertube.get_direct_audio(video).await;
+            if direct.is_ok() || !searched {
+                return direct;
             }
         }
+        if let Some(video) = old_match(state, params)
+            && let Ok(direct) = state.innertube.get_direct_audio(&video).await
+            && params.duration.zip(direct.duration_sec).is_some_and(|(a, b)| a.abs_diff(b) <= 10)
+        {
+            let _ = state.db.save_track_match(&params.match_key(), &video);
+            return Ok(direct);
+        }
+        // Each person has their own share, so nobody can use up what YouTube allows everyone.
+        let busy = |wait| too_many("Too many new songs at once", wait);
+        state.limits.searches.take(who).map_err(busy)?;
+        state.limits.all_searches.take("everyone").map_err(busy)?;
+        let (mut artist, mut title) = (params.artist.clone().unwrap_or_default(), params.title.clone());
+        cut(&mut artist, MAX_QUERY);
+        cut(&mut title, MAX_QUERY);
+        let direct = state.innertube.resolve_playable_audio(&artist, &title, params.duration).await;
+        match &direct {
+            Ok(found) => {
+                if let Err(e) = state.db.save_track_match(&params.match_key(), &found.youtube_id) {
+                    tracing::warn!(error = %e, "failed to remember track match");
+                }
+            }
+            Err(e) => remember_failure(&state.failed_lookups, &key, e),
+        }
+        direct
+    })
+    .await
+    .unwrap_or_else(|_| Err(slow()));
+    let direct = match direct {
+        Ok(direct) => direct,
+        Err(e) => {
+            // Someone's own limit is no news about the song.
+            if !searched || !matches!(e, AppError::TooManyRequests(_)) {
+                remember_failure(&state.failed_lookups, &key, &e);
+            }
+            return Err(e);
+        }
     };
-    let ttl = Duration::from_secs(state.config.stream_url_ttl_secs);
     {
+        let ttl = Duration::from_secs(state.config.stream_url_ttl_secs);
+        let now = Instant::now();
         let mut cache = state.stream_cache.write().await;
-        cache.insert(
-            key,
-            CachedStream {
-                stream: direct.clone(),
-                expires_at: Instant::now() + ttl,
-                head: None,
-            },
-        );
+        if cache.len() >= MAX_CACHED {
+            cache.retain(|_, e| e.expires_at > now);
+        }
+        while cache.len() >= MAX_CACHED {
+            let Some(oldest) = cache.iter().min_by_key(|(_, e)| e.expires_at).map(|(k, _)| k.clone()) else { break };
+            cache.remove(&oldest);
+        }
+        cache.insert(key, CachedStream { stream: direct.clone(), expires_at: now + ttl, head: None });
     }
 
     Ok((direct, false))
+}
+
+fn just_failed(failed: &FailedLookups, key: &str) -> Option<(bool, String)> {
+    let failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+    failed.get(key).filter(|(until, ..)| *until > Instant::now()).map(|(_, busy, error)| (*busy, error.clone()))
+}
+
+fn remember_failure(failed: &FailedLookups, key: &str, error: &AppError) {
+    let (busy, text) = match error {
+        AppError::TooManyRequests(text) => (true, text),
+        AppError::Upstream(text) | AppError::NotFound(text) => (false, text),
+        _ => return,
+    };
+    let now = Instant::now();
+    let mut failed = failed.lock().unwrap_or_else(|e| e.into_inner());
+    failed.retain(|_, (until, ..)| *until > now);
+    failed.insert(key.to_string(), (now + FAILURE_TTL, busy, text.clone()));
 }
 
 async fn cached_head(state: &AppState, key: &str, url: &str) -> Option<Bytes> {
@@ -221,25 +321,18 @@ async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream
 /// At most this many tracks keep their first bytes in memory (~256 KB each).
 const MAX_HEADS: usize = 400;
 
-fn match_key(artist: &str, title: &str) -> String {
-    format!(
-        "{}\u{1f}{}",
-        artist.trim().to_lowercase(),
-        title.trim().to_lowercase()
-    )
-}
-
 /// Resolve a track and fetch its first bytes; if YouTube refuses the URL, try once more
 /// with a fresh session.
 async fn prepare(
     state: AppState,
+    who: String,
     params: StreamParams,
     permit: Option<tokio::sync::OwnedSemaphorePermit>,
 ) {
     let key = params.cache_key();
     let mp4 = params.wants_mp4();
     for _ in 0..2 {
-        let Ok((resolved, _)) = resolve_direct(&state, &params, false).await else {
+        let Ok((resolved, _)) = resolve_within(&state, &who, &state.limits.warmups, &params, false).await else {
             return;
         };
         if prefetch_head(state.clone(), key.clone(), resolved.for_compat(mp4)).await {
@@ -251,9 +344,7 @@ async fn prepare(
 
 /// Its YouTube video is known, so preparing it takes no search.
 fn is_matched(state: &AppState, params: &StreamParams) -> bool {
-    let artist = params.artist.as_deref().unwrap_or("");
-    params.youtube_id.as_ref().is_some_and(|y| !y.is_empty())
-        || matches!(state.db.get_track_match(&match_key(artist, &params.title)), Ok(Some(_)))
+    params.video().is_some() || matched_video(state, params).or_else(|| old_match(state, params)).is_some()
 }
 
 #[derive(Deserialize)]
@@ -268,27 +359,40 @@ pub struct WarmRequest {
 /// YouTube refuses every search from this network for a while (seen after about 100).
 pub async fn warm(
     State(state): State<AppState>,
+    User(user): User,
     Json(req): Json<WarmRequest>,
 ) -> StatusCode {
-    use std::sync::atomic::{AtomicU64, Ordering};
     static LIMIT: OnceLock<Arc<tokio::sync::Semaphore>> = OnceLock::new();
-    static GENERATION: AtomicU64 = AtomicU64::new(0);
+    /// Each person's newest batch.
+    static NEWEST: Mutex<Option<HashMap<String, u64>>> = Mutex::new(None);
+    let who = user.id;
+    let newest = {
+        let who = who.clone();
+        move |count: bool| {
+            let mut all = NEWEST.lock().unwrap_or_else(|e| e.into_inner());
+            let mine = all.get_or_insert_default().entry(who.clone()).or_default();
+            *mine += u64::from(count);
+            *mine
+        }
+    };
     let limit = LIMIT
         .get_or_init(|| Arc::new(tokio::sync::Semaphore::new(6)))
         .clone();
-    let generation = GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = newest(true);
     for params in req.tracks.into_iter().take(60) {
         if !is_matched(&state, &params) {
             continue;
         }
         let state = state.clone();
         let limit = limit.clone();
+        let who = who.clone();
+        let newest = newest.clone();
         tokio::spawn(async move {
             let Ok(permit) = limit.acquire_owned().await else { return };
-            if GENERATION.load(Ordering::SeqCst) != generation {
+            if newest(false) != generation {
                 return; // superseded by a newer batch
             }
-            prepare(state, params, Some(permit)).await;
+            prepare(state, who, params, Some(permit)).await;
         });
     }
     StatusCode::ACCEPTED
@@ -296,18 +400,19 @@ pub async fn warm(
 
 pub async fn preresolve(
     State(state): State<AppState>,
+    User(user): User,
     Json(params): Json<StreamParams>,
 ) -> Result<Json<PreResolveResponse>, AppError> {
     let key = params.cache_key();
     let mp4 = params.wants_mp4();
-    let (resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+    let (resolved, was_cached) = resolve_direct(&state, &user.id, &params, false).await?;
     let selected = resolved.for_compat(mp4);
     let key2 = key.clone();
     let state2 = state.clone();
     let first = selected.clone();
     tokio::spawn(async move {
         if !prefetch_head(state2.clone(), key2, first).await {
-            prepare(state2, params, None).await;
+            prepare(state2, user.id, params, None).await;
         }
     });
     Ok(Json(PreResolveResponse {
@@ -320,11 +425,12 @@ pub async fn preresolve(
 
 pub async fn stream_audio(
     State(state): State<AppState>,
+    User(user): User,
     Query(params): Query<StreamParams>,
     req_headers: HeaderMap,
 ) -> Result<Response, AppError> {
     let mp4 = params.wants_mp4();
-    let (resolved_raw, was_cached) = resolve_direct(&state, &params, false).await?;
+    let (resolved_raw, was_cached) = resolve_direct(&state, &user.id, &params, false).await?;
     let mut resolved = resolved_raw.for_compat(mp4);
 
     // "Give me the rest of the song": answer with all of it, fetched upstream in 1 MB
@@ -378,7 +484,7 @@ pub async fn stream_audio(
         // then 1 MB chunks with 3x parallel prefetch.
         let mut first = fetch_chunk(&state, &resolved, start, FIRST_CHUNK_SIZE, total).await?;
         if matches!(first.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
-            resolved = resolve_direct(&state, &params, true).await?.0.for_compat(mp4);
+            resolved = resolve_direct(&state, &user.id, &params, true).await?.0.for_compat(mp4);
             if start == 0 {
                 if let Some(new_total) = resolved.content_length.filter(|t| *t > 0) {
                     total = new_total;
@@ -428,7 +534,7 @@ pub async fn stream_audio(
     // If a cached URL expired early (403/410), refresh once immediately
     let _ = was_cached;
     if matches!(upstream.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
-        let (fresh, _) = resolve_direct(&state, &params, true).await?;
+        let (fresh, _) = resolve_direct(&state, &user.id, &params, true).await?;
         resolved = fresh.for_compat(mp4);
         upstream = fetch_upstream(&state, &resolved, &req_headers).await?;
     }
@@ -471,86 +577,98 @@ pub async fn stream_audio(
         .map_err(|e| AppError::Internal(e.to_string()))
 }
 
+/// Longer than any song or album; a few hours of audio.
+const MAX_DOWNLOAD: u64 = 300 * 1024 * 1024;
+/// A download is over by then, also one that is read very slowly.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(60 * 60);
+
 /// Whole-file download for offline playback. The server pulls the file from YouTube in
-/// several parallel ranges (one connection is throttled), then sends it in one response.
+/// several parallel ranges (one connection is throttled) and passes them on in order, holding
+/// only the few it is ahead.
 pub async fn download_audio(
     State(state): State<AppState>,
+    User(user): User,
     Query(params): Query<StreamParams>,
 ) -> Result<Response, AppError> {
+    let place = state.limits.start_download(&user.id)?;
     let mp4 = params.wants_mp4();
-    let (resolved_raw, _) = resolve_direct(&state, &params, false).await?;
-    let mut resolved = resolved_raw.for_compat(mp4);
     let mut attempt = 0;
-    let body = loop {
-        match fetch_whole(&state, &resolved).await {
-            Ok(b) => break b,
+    let (resolved, total, first) = loop {
+        let resolved = resolve_direct(&state, &user.id, &params, attempt > 0).await?.0.for_compat(mp4);
+        let total = resolved
+            .content_length
+            .filter(|t| *t > 0)
+            .ok_or_else(|| AppError::Upstream("Unknown audio size".into()))?;
+        if total > MAX_DOWNLOAD {
+            return Err(AppError::BadRequest("This is too long to download".into()));
+        }
+        // Some YouTube sessions refuse the file after its start: find out before answering.
+        let ends = tokio::try_join!(
+            fetch_part(&state, &resolved, 0, PART.min(total)),
+            fetch_part(&state, &resolved, total - total.min(1024), total),
+        );
+        match ends {
+            Ok((first, _)) => break (resolved, total, first),
             Err(e) if attempt >= 2 => return Err(e),
-            Err(_) => {
-                attempt += 1;
-                resolved = resolve_direct(&state, &params, true).await?.0.for_compat(mp4);
-            }
+            Err(_) => attempt += 1,
         }
     };
+    let content_type = resolved.content_type.clone();
+    let duration = resolved.duration_sec.unwrap_or(0);
+    let rest = futures_util::stream::iter((PART.min(total)..total).step_by(PART as usize))
+        .map(move |from| {
+            let (state, resolved) = (state.clone(), resolved.clone());
+            async move { fetch_part(&state, &resolved, from, (from + PART).min(total)).await }
+        })
+        .buffered(4)
+        .map_err(std::io::Error::other);
+    let body = futures_util::stream::once(async move { Ok(first) })
+        .chain(rest)
+        .take_until(tokio::time::sleep(DOWNLOAD_TIMEOUT))
+        // Held until everything is sent or the person goes away.
+        .inspect(move |_| {
+            let _ = &place;
+        });
     Response::builder()
         .status(StatusCode::OK)
-        .header(header::CONTENT_TYPE, resolved.content_type.as_str())
-        .header(header::CONTENT_LENGTH, body.len())
+        .header(header::CONTENT_TYPE, content_type)
+        .header(header::CONTENT_LENGTH, total)
         .header(header::CACHE_CONTROL, "no-store")
-        .header("X-Grom-Duration", resolved.duration_sec.unwrap_or(0))
+        .header("X-Grom-Duration", duration)
         .header("Access-Control-Expose-Headers", "X-Grom-Duration")
-        .body(Body::from(body))
+        .body(Body::from_stream(body))
         .map_err(|e| AppError::Internal(e.to_string()))
 }
 
-async fn fetch_whole(state: &AppState, resolved: &DirectAudioStream) -> Result<Bytes, AppError> {
-    const PART: u64 = 512 * 1024;
-    let total = resolved
-        .content_length
-        .filter(|t| *t > 0)
-        .ok_or_else(|| AppError::Upstream("Unknown audio size".into()))?;
-    let ranges: Vec<(u64, u64)> = (0..total)
-        .step_by(PART as usize)
-        .map(|start| (start, (start + PART).min(total) - 1))
-        .collect();
-    let parts = futures_util::stream::iter(ranges.into_iter().map(|(start, end)| {
-        let req = state
+const PART: u64 = 512 * 1024;
+
+/// The bytes from `from` up to `to`, with a few tries.
+async fn fetch_part(state: &AppState, resolved: &DirectAudioStream, from: u64, to: u64) -> Result<Bytes, AppError> {
+    let once = || async {
+        let resp = state
             .http
             .get(&resolved.url)
             .header(header::USER_AGENT, &resolved.user_agent)
-            .header(header::RANGE, format!("bytes={start}-{end}"));
-        async move {
-            for attempt in 0..3 {
-                let res = async {
-                    let resp = req.try_clone().expect("no body").send().await?;
-                    if resp.status() != StatusCode::PARTIAL_CONTENT {
-                        return Err(AppError::Upstream(format!(
-                            "Audio download returned HTTP {}",
-                            resp.status()
-                        )));
-                    }
-                    let b = resp.bytes().await?;
-                    if b.len() as u64 != end - start + 1 {
-                        return Err(AppError::Upstream("Short audio chunk".into()));
-                    }
-                    Ok(b)
-                }
-                .await;
-                match res {
-                    Ok(b) => return Ok(b),
-                    Err(e) if attempt == 2 => return Err(e),
-                    Err(_) => tokio::time::sleep(Duration::from_millis(300)).await,
-                }
-            }
-            unreachable!()
+            .header(header::RANGE, format!("bytes={from}-{}", to - 1))
+            .timeout(Duration::from_secs(60))
+            .send()
+            .await?;
+        if resp.status() != StatusCode::PARTIAL_CONTENT {
+            return Err(AppError::Upstream(format!("Audio download returned HTTP {}", resp.status())));
         }
-    }))
-    .buffered(8);
-    let chunks: Vec<Bytes> = parts.try_collect().await?;
-    let mut out = Vec::with_capacity(total as usize);
-    for c in chunks {
-        out.extend_from_slice(&c);
+        let bytes = resp.bytes().await?;
+        if bytes.len() as u64 != to - from {
+            return Err(AppError::Upstream("Short audio chunk".into()));
+        }
+        Ok(bytes)
+    };
+    for _ in 0..2 {
+        if let Ok(bytes) = once().await {
+            return Ok(bytes);
+        }
+        tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    Ok(Bytes::from(out))
+    once().await
 }
 
 const MAX_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MB bounded chunks
@@ -644,18 +762,17 @@ pub struct HlsSegQuery {
 /// Serves a rewritten audio-only HLS media playlist (`m3u8`) for instant, zero-403 playback & seeking.
 pub async fn hls_playlist(
     State(state): State<AppState>,
-    headers: HeaderMap,
+    User(user): User,
+    Extension(LinkToken(token)): Extension<LinkToken>,
     Query(params): Query<StreamParams>,
 ) -> Result<Response, AppError> {
-    // Segment requests can't send headers, so each segment URL carries the caller's sign-in.
-    let auth = crate::routes::auth::extract_bearer_token(&headers)
-        .map(|t| format!("&token={}", urlencoding::encode(&t)))
-        .unwrap_or_default();
-    let (mut resolved, was_cached) = resolve_direct(&state, &params, false).await?;
+    // Segment requests can't send headers, so each segment URL carries the token this one came with.
+    let auth = format!("&token={}", urlencoding::encode(&token));
+    let (mut resolved, was_cached) = resolve_direct(&state, &user.id, &params, false).await?;
 
     let mut hls_url = resolved.hls_manifest_url.clone();
     if hls_url.is_none() && was_cached {
-        let (fresh, _) = resolve_direct(&state, &params, true).await?;
+        let (fresh, _) = resolve_direct(&state, &user.id, &params, true).await?;
         resolved = fresh;
         hls_url = resolved.hls_manifest_url.clone();
     }
@@ -673,7 +790,7 @@ pub async fn hls_playlist(
     let master_text = if matches!(master_resp.status(), StatusCode::FORBIDDEN | StatusCode::GONE)
         && was_cached
     {
-        let (fresh, _) = resolve_direct(&state, &params, true).await?;
+        let (fresh, _) = resolve_direct(&state, &user.id, &params, true).await?;
         let fresh_url = fresh
             .hls_manifest_url
             .ok_or_else(|| AppError::Upstream("Track has no HLS manifest available".into()))?;
@@ -750,13 +867,13 @@ pub async fn hls_segment(
     let allowed = host.ends_with(".googlevideo.com")
         || host == "googlevideo.com"
         || host.ends_with(".youtube.com");
-    if parsed.scheme() != "https" || !allowed {
+    if parsed.scheme() != "https" || parsed.port().is_some() || !allowed {
         return Err(AppError::BadRequest("Segment host not allowed".into()));
     }
 
     let upstream = state
         .http
-        .get(&params.u)
+        .get(parsed)
         .header(header::USER_AGENT, VISIONOS_USER_AGENT)
         .send()
         .await?;
@@ -792,6 +909,31 @@ pub async fn hls_segment(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn asked(query: &str) -> StreamParams {
+        Query::try_from_uri(&format!("/x?{query}").parse().unwrap()).map(|Query(p)| p).unwrap()
+    }
+
+    #[test]
+    fn a_song_is_known_by_what_decides_its_audio() {
+        let key = |q: &str| asked(q).cache_key();
+        // The id an app makes up for a song changes nothing: nobody can file one song under another.
+        assert_eq!(key("title=Low+Life&artist=Future&id=dz:1"), key("title=low+life+&artist=FUTURE&id=dz:2"));
+        assert_ne!(key("title=Low+Life&artist=Future"), key("title=Mask+Off&artist=Future&id=dz:1"));
+        assert_ne!(key("title=Low+Life&artist=Future"), key("title=Low+Life&artist=Future&youtube_id=dQw4w9WgXcQ"));
+        assert_ne!(key("title=A&duration=200"), key("title=A&duration=3600"));
+        assert_eq!(key("title=A&duration=200"), key("title=A&duration=201"));
+        assert_eq!(key("title=A&youtube_id=../x"), key("title=A"));
+        assert!(key(&format!("title={}", "a".repeat(10_000))).len() < 80);
+    }
+
+    #[test]
+    fn a_failure_counts_for_a_moment() {
+        let failed = FailedLookups::default();
+        remember_failure(&failed, "a", &AppError::Upstream("gone".into()));
+        assert_eq!(just_failed(&failed, "a"), Some((false, "gone".into())));
+        assert_eq!(just_failed(&failed, "b"), None);
+    }
 
     #[test]
     fn open_range_start_reads_open_ranges_only() {

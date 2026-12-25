@@ -9,6 +9,7 @@ import { TrackList } from '../components/TrackList';
 import { useAuth } from '../context/AuthContext';
 import { useLibrary } from '../context/LibraryContext';
 import { usePlayer } from '../context/PlayerContext';
+import { loadRecentSearches, saveRecentSearches } from '../lib/recentSearches';
 import type { AlbumSummary, AppView, ArtistSummary, SearchResponse, Track } from '../types';
 
 interface SearchViewProps {
@@ -25,29 +26,6 @@ type RecentSearchItem =
 
 const MAX_RECENTS = 16;
 
-function storageKeyForUser(userId?: string | null) {
-  return `grom_recent_searches_${userId || 'default'}`;
-}
-
-function loadRecents(userId?: string | null): RecentSearchItem[] {
-  try {
-    const raw = localStorage.getItem(storageKeyForUser(userId));
-    if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [];
-  }
-}
-
-function saveRecents(userId: string | null | undefined, items: RecentSearchItem[]) {
-  try {
-    localStorage.setItem(storageKeyForUser(userId), JSON.stringify(items.slice(0, MAX_RECENTS)));
-  } catch {
-    // ignore
-  }
-}
-
 export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, onNavigate, onOpenProfile }) => {
   const { user } = useAuth();
   const { playList, playTrack } = usePlayer();
@@ -57,10 +35,10 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [savedResolved, setSavedResolved] = useState(false);
-  const [recents, setRecents] = useState<RecentSearchItem[]>(() => loadRecents(user?.id));
+  const [recents, setRecents] = useState<RecentSearchItem[]>(() => loadRecentSearches<RecentSearchItem>(user?.id));
 
   useEffect(() => {
-    setRecents(loadRecents(user?.id));
+    setRecents(loadRecentSearches<RecentSearchItem>(user?.id));
   }, [user?.id]);
 
   const pushRecent = useCallback(
@@ -68,7 +46,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
       setRecents((prev) => {
         const filtered = prev.filter((r) => r.key !== item.key);
         const next = [item, ...filtered].slice(0, MAX_RECENTS);
-        saveRecents(user?.id, next);
+        saveRecentSearches(user?.id, next);
         return next;
       });
     },
@@ -79,7 +57,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
     (key: string) => {
       setRecents((prev) => {
         const next = prev.filter((r) => r.key !== key);
-        saveRecents(user?.id, next);
+        saveRecentSearches(user?.id, next);
         return next;
       });
     },
@@ -88,7 +66,7 @@ export const SearchView: React.FC<SearchViewProps> = ({ query, onSelectQuery, on
 
   const clearRecents = useCallback(() => {
     setRecents([]);
-    saveRecents(user?.id, []);
+    saveRecentSearches(user?.id, []);
   }, [user?.id]);
 
   useEffect(() => {

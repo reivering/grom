@@ -6,13 +6,15 @@
 //      The sign-in runs inside the app (GateUi::sign_in: a web view on the app's window); no browser opens;
 //   3. when USES_AI: uses the publik account for AI, with no pay screen (set_choice() changes it);
 //   4. starts usage counting: app_opened now, active_session every 30 minutes (POST /api/v1/telemetry).
+// Not in publik's module either: requests run inside the app, not through a curl program that would have to be found
+// first and be handed the key, and the key's file is private from the start.
 // On a 402: `publik::offer_plan(&mut ui, Some(&body))`. Get a plan shows the plan page inside the app (sign_in); no browser opens.
 use serde_json::{json, Value};
 use std::io::{BufRead, Write};
 use std::path::PathBuf;
-use std::process::{Command, Stdio};
+use std::process::Command;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 pub const APP_SLUG: &str = "grom";
@@ -28,8 +30,14 @@ const APP_TOKEN: &str = include_str!("../publik-app-token.txt");
 const OS: &str = if cfg!(target_os = "macos") { "macos" } else if cfg!(windows) { "windows" } else { "linux" };
 /// "arm64" or "x64", as publik names them; None for any other chip.
 fn arch() -> Option<&'static str> { match std::env::consts::ARCH { "aarch64" => Some("arm64"), "x86_64" => Some("x64"), _ => None } }
-/// The computer's name, as `hostname` prints it (at most 120 characters); empty when the command is missing.
-fn device_name() -> String { Command::new("hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).trim().chars().take(120).collect()).unwrap_or_default() }
+/// The computer's name (at most 120 characters); empty when it has none.
+fn device_name() -> String {
+    let name = if cfg!(windows) { std::env::var("COMPUTERNAME").ok() }
+        else if cfg!(target_os = "linux") { std::fs::read_to_string("/proc/sys/kernel/hostname").ok() }
+        // By its whole path: a program of the same name in another folder must not run instead.
+        else { Command::new("/bin/hostname").output().ok().map(|o| String::from_utf8_lossy(&o.stdout).into_owned()) };
+    name.unwrap_or_default().trim().chars().take(120).collect()
+}
 
 fn origin() -> String { std::env::var("PUBLIK_ORIGIN").unwrap_or_else(|_| "https://publikhq.com".into()) } // PUBLIK_ORIGIN: tests only
 pub fn default_base_url() -> String { format!("{}/api/v1", origin()) }
@@ -59,16 +67,29 @@ pub fn credential_path() -> PathBuf { publik_dir().join("apps").join(format!("{A
 
 pub fn read_credential() -> Option<Value> {
     let v: Value = serde_json::from_str(&std::fs::read_to_string(credential_path()).ok()?).ok()?;
-    v["key"].as_str().filter(|k| k.starts_with("pk_"))?;
+    v["key"].as_str().filter(|k| is_key(k))?;
     Some(v)
 }
+/// Whether this can be a publik key and nothing more: it goes into a header.
+fn is_key(k: &str) -> bool {
+    k.len() <= 500 && k.strip_prefix("pk_").is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|b| b.is_ascii_alphanumeric() || b"_-.".contains(&b)))
+}
 fn write_credential(v: &Value) -> Result<(), String> {
-    let path = credential_path();
-    std::fs::create_dir_all(path.parent().unwrap()).map_err(|e| e.to_string())?;
-    std::fs::write(&path, serde_json::to_string_pretty(v).unwrap()).map_err(|e| e.to_string())?;
+    write_private(&credential_path(), &serde_json::to_string_pretty(v).unwrap()).map_err(|e| format!("Could not save the publik sign-in: {e}"))
+}
+/// Writes a file that only this person can read. It never exists with other rights, and is never half written.
+fn write_private(path: &std::path::Path, text: &str) -> std::io::Result<()> {
+    let mut folder = std::fs::DirBuilder::new();
+    folder.recursive(true);
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create_new(true);
     #[cfg(unix)]
-    { use std::os::unix::fs::PermissionsExt; let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o600)); }
-    Ok(())
+    { use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt}; folder.mode(0o700); options.mode(0o600); }
+    folder.create(path.parent().unwrap())?;
+    let new = path.with_extension(format!("{}.new", uuid::Uuid::new_v4()));
+    let saved = options.open(&new).and_then(|mut f| f.write_all(text.as_bytes()).and_then(|()| f.sync_all())).and_then(|()| std::fs::rename(&new, path));
+    if saved.is_err() { let _ = std::fs::remove_file(&new); }
+    saved
 }
 /// The person's answer to the plan screen: Some("publik"), Some("own_key"), or None to ask again. Settings call it.
 pub fn set_choice(choice: Option<&str>) { if let Some(mut c) = read_credential() { c["choice"] = json!(choice); let _ = write_credential(&c); } }
@@ -84,19 +105,16 @@ pub fn resolve_provider(user_key: Option<(String, String)>) -> Provider {
     match user_key.filter(|(_, k)| !k.is_empty()) { Some((base_url, api_key)) => Provider::Own { base_url, api_key }, None => Provider::NeedsOwnKey }
 }
 
-/// One curl call; `stdin` carries the body or a config with the key. Err: publik is not reachable.
-fn curl(args: &[&str], stdin: &str) -> Result<(u16, Value), String> {
-    let mut child = Command::new("curl").args(["-sS", "-w", "\n%{http_code}"]).args(args)
-        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null()).spawn().map_err(|e| format!("curl: {e}"))?;
-    child.stdin.take().unwrap().write_all(stdin.as_bytes()).map_err(|e| e.to_string())?;
-    let out = String::from_utf8_lossy(&child.wait_with_output().map_err(|e| e.to_string())?.stdout).to_string();
-    let (payload, code) = out.rsplit_once('\n').unwrap_or(("", &out));
-    match code.trim().parse::<u16>().unwrap_or(0) {
-        0 => Err("publik is not reachable. Check your connection.".into()),
-        code => Ok((code, serde_json::from_str(payload).unwrap_or(json!({})))),
-    }
+/// One request: (status, answer). Err: publik is not reachable.
+fn call(url: &str, key: Option<&str>, body: Option<&Value>, secs: u64) -> Result<(u16, Value), String> {
+    static HTTP: OnceLock<Option<reqwest::blocking::Client>> = OnceLock::new();
+    let http = HTTP.get_or_init(|| reqwest::blocking::Client::builder().redirect(reqwest::redirect::Policy::none()).build().ok());
+    let http = http.as_ref().ok_or("This computer can't open secure connections.")?;
+    let mut req = match body { Some(body) => http.post(url).json(body), None => http.get(url) }.timeout(Duration::from_secs(secs));
+    if let Some(key) = key { req = req.bearer_auth(key); }
+    let res = req.send().map_err(|_| "publik is not reachable. Check your connection.")?;
+    Ok((res.status().as_u16(), res.json().unwrap_or(json!({}))))
 }
-fn key_config(key: &str) -> String { format!("header = \"Authorization: Bearer {key}\"\n") }
 
 /// POST /api/v1/installs: this computer's publik key. Err is a readable message.
 pub fn provision() -> Result<Value, String> {
@@ -110,9 +128,10 @@ pub fn provision() -> Result<Value, String> {
             "install_id": install_id, "disclosure_version": 1, "dialects": ["chat_completions"] });
         if let Some(a) = arch() { body["arch"] = json!(a); }
         let url = format!("{}/api/v1/installs", origin());
-        let (code, res) = curl(&["-m", "20", "-X", "POST", &url, "-H", "content-type: application/json", "--data-binary", "@-"], &body.to_string())?;
+        let (code, res) = call(&url, None, Some(&body), 20)?;
         let key = res["key"].as_str().or(if code == 200 { prior["key"].as_str() } else { None }).map(String::from);
         if let (200 | 201, Some(key)) = (code, key) {
+            if !is_key(&key) { return Err("publik sent a key that Grom can't use.".into()); }
             let c = json!({ "key": key, "base_url": res["base_url"].as_str().map(String::from).unwrap_or_else(default_base_url),
                 "install_id": res["install_id"].as_str().unwrap_or(&install_id), "claim_url": res["claim_url"], "embed_url": res["embed_url"], "choice": prior["choice"] });
             write_credential(&c)?; // the key reaches disk before anything else sees it
@@ -127,7 +146,7 @@ pub fn provision() -> Result<Value, String> {
 /// GET /api/v1/wallet: (status, wallet or None, message). Err: publik is not reachable.
 pub fn read_wallet(key: &str) -> Result<(u16, Option<Value>, Option<String>), String> {
     let url = format!("{}/api/v1/wallet", origin());
-    let (code, mut b) = curl(&["-m", "15", "-K", "-", &url], &key_config(key))?;
+    let (code, mut b) = call(&url, Some(key), None, 15)?;
     if code != 200 || !b["claim_state"].is_string() { return Ok((code, None, b["error"]["message"].as_str().map(String::from))); }
     if !b["plan"].is_object() { b["plan"] = json!({ "kind": "none", "label": null }); }
     Ok((code, Some(b), None))
@@ -242,6 +261,15 @@ pub fn self_test() -> String {
     match result { Ok(()) => format!("publik self-test: ok {APP_SLUG} {APP_VERSION}"), Err(e) => format!("publik self-test: failed: {e}") }
 }
 
+/// Opens a web address in the system's browser. By whole paths where there is one: Windows looks for a program next to
+/// Grom's own first, which is often the downloads folder.
+pub fn open_in_browser(url: &str) {
+    let program = if cfg!(target_os = "macos") { "/usr/bin/open".into() }
+        else if cfg!(windows) { PathBuf::from(std::env::var_os("SystemRoot").unwrap_or("C:\\Windows".into())).join("explorer.exe") }
+        else { "xdg-open".into() };
+    let _ = Command::new(program).arg(url).spawn();
+}
+
 /// A terminal UI for a command-line app: it has no window, so it opens the browser. A desktop app passes its own GateUi with sign_in (see the page).
 pub struct TerminalUi;
 impl GateUi for TerminalUi {
@@ -263,9 +291,7 @@ impl GateUi for TerminalUi {
     }
     fn open_url(&mut self, url: &str) {
         println!("Open this link if your browser does not open: {url}");
-        let _ = if cfg!(target_os = "macos") { Command::new("open").arg(url).spawn() }
-            else if cfg!(windows) { Command::new("rundll32").args(["url.dll,FileProtocolHandler", url]).spawn() }
-            else { Command::new("xdg-open").arg(url).spawn() };
+        open_in_browser(url);
     }
 }
 
@@ -314,13 +340,11 @@ fn send_event(event: &str) {
     if usage_off() { return say("off (opt-out)"); }
     if !signed_in() { return say("off (signed out)"); }
     let install_id = telemetry_install_id(); // after the opt-out check: no telemetry.json when usage counts are off
-    let key = std::env::var("PUBLIK_API_KEY").ok().or_else(|| read_credential().and_then(|c| c["key"].as_str().map(String::from))).filter(|k| k.starts_with("pk_"));
+    let key = std::env::var("PUBLIK_API_KEY").ok().or_else(|| read_credential().and_then(|c| c["key"].as_str().map(String::from))).filter(|k| is_key(k));
     let mut body = json!({ "v": 1, "app": APP_SLUG, "install_id": install_id, "event": event, "app_version": APP_VERSION.trim_start_matches(['v', 'V']), "os": OS });
     if let Some(a) = arch() { body["arch"] = json!(a); }
     let url = std::env::var("PUBLIK_TELEMETRY_URL").unwrap_or_else(|_| format!("{}/api/v1/telemetry", origin()));
-    let body = body.to_string();
-    let args = ["-m", "5", "-K", "-", "-X", "POST", url.as_str(), "-H", "content-type: application/json", "--data-raw", body.as_str()];
-    match curl(&args, &key.map(|k| key_config(&k)).unwrap_or_default()) { Ok((code, _)) => say(&code.to_string()), Err(e) => say(&e) }
+    match call(&url, key.as_deref(), Some(&body), 5) { Ok((code, _)) => say(&code.to_string()), Err(e) => say(&e) }
 }
 /// Called by ensure_signed_in(). app_opened now, active_session every 30 minutes, on a background thread; never fails the app, never blocks.
 pub fn start_telemetry() {
@@ -374,8 +398,7 @@ pub fn offer_plan(ui: &mut dyn GateUi, body: Option<&Value>) -> (Option<String>,
 /// `POST /search`: web results for `q` (quote a phrase to find it exactly), one published price per search; Err = (message, top_up_url) from a 402
 /// (then offer_plan(ui, None) shows Get a plan inside the app) or a readable failure.
 pub fn search(base_url: &str, api_key: &str, q: &str, count: u8) -> Result<Vec<Value>, (String, Option<String>)> {
-    let (url, body) = (format!("{base_url}/search"), json!({ "q": q, "count": count }).to_string());
-    match curl(&["-m", "30", "-K", "-", "-X", "POST", &url, "-H", "content-type: application/json", "--data-raw", &body], &key_config(api_key)) {
+    match call(&format!("{base_url}/search"), Some(api_key), Some(&json!({ "q": q, "count": count })), 30) {
         Ok((200, v)) => Ok(v["results"].as_array().cloned().unwrap_or_default()),
         Ok((402, v)) => { let (message, url, _) = top_up_url_from_402(&v); Err((message, url)) }
         Ok((c, _)) => Err((format!("publik API answered {c}."), None)),
@@ -407,6 +430,19 @@ mod tests {
             for name in ["XDG_CONFIG_HOME", "HOME", "LOCALAPPDATA"] { std::env::set_var(name, &dir); }
             std::env::set_var("PUBLIK_ORIGIN", "http://127.0.0.1:9");
             std::env::set_var("DO_NOT_TRACK", "1");
+        }
+        // An answer from publik can hold anything; only a key is kept.
+        for bad in ["pk_", "pk_a\"\nurl = \"https://evil.example\"", "pk_a b", "sk_abc"] {
+            write_credential(&json!({ "key": bad, "claimed": true })).unwrap();
+            assert!(read_credential().is_none(), "{bad:?}");
+        }
+        sign_out().unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: PathBuf| std::fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!((mode(credential_path()), mode(publik_dir())), (0o600, 0o700));
+            assert_eq!(std::fs::read_dir(credential_path().parent().unwrap()).unwrap().count(), 1); // nothing half written stays
         }
         assert!(!signed_in());
         assert!(ensure_signed_in(&mut GoesBack).is_none()); // publik is not reachable, and the person goes back

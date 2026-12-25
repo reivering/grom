@@ -27,10 +27,12 @@
         android:enableOnBackInvokedCallback="true"
         android:theme="@android:style/Theme.Material.NoActionBar">
 
+        <!-- taskAffinity: on Android 10 and older, another app could otherwise put its own screen where Grom's is expected -->
         <activity
             android:name=".MainActivity"
             android:exported="true"
             android:launchMode="singleTask"
+            android:taskAffinity=""
             android:configChanges="orientation|screenSize|keyboardHidden|keyboard|uiMode">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
@@ -44,6 +46,11 @@
                 <data android:scheme="grom" android:host="sync" />
             </intent-filter>
         </activity>
+
+        <!-- The installer's answer to an update: from the system only, never from another app -->
+        <receiver
+            android:name=".MainActivity$InstallStatus"
+            android:exported="false" />
 
         <service
             android:name=".PlaybackService"

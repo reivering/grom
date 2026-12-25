@@ -55,11 +55,17 @@ export const TopBar: React.FC<TopBarProps> = ({
   const { library, updateDisplayName } = useLibrary();
   const [editingProfile, setEditingProfile] = useState(false);
   const [nameInput, setNameInput] = useState(library.settings.display_name);
+  const [nameError, setNameError] = useState<string | null>(null);
 
   const handleSaveName = async (e: React.FormEvent) => {
     e.preventDefault();
-    await updateDisplayName(nameInput);
-    setEditingProfile(false);
+    try {
+      await updateDisplayName(nameInput);
+      setNameError(null);
+      setEditingProfile(false);
+    } catch (err) {
+      setNameError(err instanceof Error ? err.message : 'Could not save the name');
+    }
   };
 
   return (
@@ -178,6 +184,7 @@ export const TopBar: React.FC<TopBarProps> = ({
                   autoFocus
                   className="w-full bg-black border border-white/15 rounded px-2.5 py-1.5 text-[13px] text-white focus:outline-none focus:border-white/40 mb-2.5"
                 />
+                {nameError && <p className="text-[12px] text-red-400 mb-2.5">{nameError}</p>}
                 <div className="flex justify-end gap-2">
                   <button
                     type="button"

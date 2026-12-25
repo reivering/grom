@@ -23,6 +23,7 @@ import android.os.PowerManager;
 import android.os.SystemClock;
 import android.util.Base64;
 
+import java.io.ByteArrayOutputStream;
 import java.io.InputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
@@ -220,12 +221,13 @@ public class PlaybackService extends Service {
         });
     }
 
+    private static final int MAX_ART_BYTES = 10_000_000;
+
     private static Bitmap decodeArt(String src) {
         try {
-            Bitmap bmp;
+            byte[] bytes;
             if (src.startsWith("data:")) {
-                byte[] bytes = Base64.decode(src.substring(src.indexOf(',') + 1), Base64.DEFAULT);
-                bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length);
+                bytes = Base64.decode(src.substring(src.indexOf(',') + 1), Base64.DEFAULT);
             } else {
                 URL url = new URL(src);
                 HttpURLConnection c = null;
@@ -237,18 +239,36 @@ public class PlaybackService extends Service {
                     int code = c.getResponseCode();
                     String loc = c.getHeaderField("Location");
                     if (code >= 300 && code < 400 && loc != null) {
-                        url = new URL(url, loc);
+                        URL next = new URL(url, loc);
                         c.disconnect();
+                        // Grom's server may lead to a cover service, but nobody to an address in the home network.
+                        if (!"https".equals(next.getProtocol()) && !next.getHost().equals(url.getHost())) return null;
+                        url = next;
                         continue;
                     }
                     break;
                 }
                 if (c == null || c.getResponseCode() != 200) return null;
                 try (InputStream in = c.getInputStream()) {
-                    bmp = BitmapFactory.decodeStream(in);
+                    ByteArrayOutputStream out = new ByteArrayOutputStream();
+                    byte[] buf = new byte[65536];
+                    for (int n; (n = in.read(buf)) > 0; ) {
+                        out.write(buf, 0, n);
+                        if (out.size() > MAX_ART_BYTES) return null;
+                    }
+                    bytes = out.toByteArray();
+                } finally {
+                    c.disconnect();
                 }
-                c.disconnect();
             }
+            // A small file can hold a picture that doesn't fit in memory: read it already made smaller.
+            BitmapFactory.Options options = new BitmapFactory.Options();
+            options.inJustDecodeBounds = true;
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
+            options.inJustDecodeBounds = false;
+            options.inSampleSize = 1;
+            while (Math.max(options.outWidth, options.outHeight) / options.inSampleSize > 1280) options.inSampleSize *= 2;
+            Bitmap bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.length, options);
             if (bmp == null) return null;
             int max = Math.max(bmp.getWidth(), bmp.getHeight());
             if (max > 640) {
