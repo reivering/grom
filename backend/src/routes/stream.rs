@@ -260,23 +260,14 @@ async fn prefetch_head(state: AppState, key: String, resolved: DirectAudioStream
     };
     // Also check the end of the file: some YouTube sessions hand out URLs that are
     // refused after the first ~1 MB. Catch that now, not mid-song.
-    let total = resolved.content_length.unwrap_or(0);
     let head_req = state
         .http
         .get(&resolved.url)
         .header(header::USER_AGENT, &resolved.user_agent)
         .header(header::RANGE, format!("bytes=0-{end}"))
         .send();
-    let tail_req = state
-        .http
-        .get(&resolved.url)
-        .header(header::USER_AGENT, &resolved.user_agent)
-        .header(header::RANGE, format!("bytes={}-{}", total.saturating_sub(1024), total - 1))
-        .send();
-    let (head_res, tail_res) = tokio::join!(head_req, tail_req);
-    if let Ok(t) = &tail_res
-        && t.status() == StatusCode::FORBIDDEN
-    {
+    let (head_res, refused) = tokio::join!(head_req, state.innertube.refuses_end(&resolved));
+    if refused {
         tracing::info!(key = %key, "stream URL refused past the start; starting a fresh YouTube session");
         state.stream_cache.write().await.remove(&key);
         state.innertube.reset_visitor().await;
@@ -433,77 +424,48 @@ pub async fn stream_audio(
     let (resolved_raw, was_cached) = resolve_direct(&state, &user.id, &params, false).await?;
     let mut resolved = resolved_raw.for_compat(mp4);
 
-    // "Give me the rest of the song": answer with all of it, fetched upstream in 1 MB
-    // ranges (YouTube throttles big ones). Answering with a single chunk instead makes
-    // WebKit/GStreamer (desktop app) treat the chunk's end as the song's end.
-    if let Some(start) = open_range_start(&req_headers)
-        && let Some(mut total) = resolved.content_length.filter(|t| start < *t)
+    // Answer with all of the bytes asked for, fetched upstream in 1 MB ranges (YouTube
+    // throttles big ones). Answering with less makes WebKit (desktop app, iPhone) treat the
+    // chunk's end as the song's end.
+    if let Some(mut total) = resolved.content_length
+        && let Some((start, mut end)) = asked_range(&req_headers, total)
     {
-        let head = if start == 0 {
-            cached_head(&state, &params.cache_key(), &resolved.url)
-                .await
-                .filter(|h| (h.len() as u64) < total)
+        let head = cached_head(&state, &params.cache_key(), &resolved.url)
+            .await
+            .filter(|h| start < h.len() as u64);
+        let (first, next_from) = if let Some(head) = head {
+            // In RAM, and the song's end was checked by prefetch_head: no wait for YouTube.
+            let to = end.min(head.len() as u64);
+            let bytes = head.slice(start as usize..to as usize);
+            (futures_util::stream::iter([Ok(bytes)]).boxed(), to)
         } else {
-            None
-        };
-
-        // Fast path: head is already in RAM (and tail-verified by prefetch_head).
-        // Return 206 immediately (<1 ms TTFB) and stream the rest from upstream in parallel.
-        if let Some(head_bytes) = head {
-            let next_from = start + head_bytes.len() as u64;
-            let (st, rs) = (state.clone(), resolved.clone());
-            let rest = futures_util::stream::iter((next_from..total).step_by(MAX_CHUNK_SIZE as usize))
-                .map(move |from| {
-                    let (st, rs) = (st.clone(), rs.clone());
-                    async move {
-                        let r = fetch_chunk(&st, &rs, from, MAX_CHUNK_SIZE, total)
-                            .await
-                            .map_err(std::io::Error::other)?;
-                        if r.status() != StatusCode::PARTIAL_CONTENT {
-                            return Err(std::io::Error::other(format!("upstream HTTP {}", r.status())));
-                        }
-                        Ok(r.bytes_stream().map_err(std::io::Error::other))
+            let mut first = fetch_chunk(&state, &resolved, start, FIRST_CHUNK_SIZE, end).await?;
+            if matches!(first.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
+                resolved = resolve_direct(&state, &user.id, &params, true).await?.0.for_compat(mp4);
+                let new_total = resolved.content_length.filter(|t| *t > 0).unwrap_or(total);
+                if new_total != total {
+                    if start > 0 {
+                        return Err(AppError::Upstream("Audio changed while refreshing".into()));
                     }
-                })
-                .buffered(3)
-                .try_flatten();
-            let body = futures_util::stream::once(async move { Ok::<_, std::io::Error>(head_bytes) })
-                .chain(rest);
-            return Response::builder()
-                .status(StatusCode::PARTIAL_CONTENT)
-                .header(header::CONTENT_TYPE, resolved.content_type.as_str())
-                .header(header::ACCEPT_RANGES, "bytes")
-                .header(header::CACHE_CONTROL, "no-store")
-                .header(header::CONTENT_LENGTH, total - start)
-                .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", total - 1))
-                .body(Body::from_stream(body))
-                .map_err(|e| AppError::Internal(e.to_string()));
-        }
-
-        // Cold path: fetch a smaller first chunk (256 KB) for faster time-to-first-audio,
-        // then 1 MB chunks with 3x parallel prefetch.
-        let mut first = fetch_chunk(&state, &resolved, start, FIRST_CHUNK_SIZE, total).await?;
-        if matches!(first.status(), StatusCode::FORBIDDEN | StatusCode::GONE) {
-            resolved = resolve_direct(&state, &user.id, &params, true).await?.0.for_compat(mp4);
-            if start == 0 {
-                if let Some(new_total) = resolved.content_length.filter(|t| *t > 0) {
+                    end = if end == total { new_total } else { end.min(new_total) };
                     total = new_total;
                 }
-            } else if resolved.content_length != Some(total) {
-                return Err(AppError::Upstream("Audio changed while refreshing".into()));
+                first = fetch_chunk(&state, &resolved, start, FIRST_CHUNK_SIZE, end).await?;
             }
-            first = fetch_chunk(&state, &resolved, start, FIRST_CHUNK_SIZE, total).await?;
-        }
-        if first.status() != StatusCode::PARTIAL_CONTENT {
-            return Err(AppError::Upstream(format!("Audio stream returned HTTP {}", first.status())));
-        }
-        let next_from = start + FIRST_CHUNK_SIZE;
+            if first.status() != StatusCode::PARTIAL_CONTENT {
+                return Err(AppError::Upstream(format!("Audio stream returned HTTP {}", first.status())));
+            }
+            (
+                first.bytes_stream().map_err(std::io::Error::other).boxed(),
+                start + FIRST_CHUNK_SIZE,
+            )
+        };
         let (st, rs) = (state.clone(), resolved.clone());
-        let rest = futures_util::stream::iter((next_from..total).step_by(MAX_CHUNK_SIZE as usize))
+        let rest = futures_util::stream::iter((next_from..end).step_by(MAX_CHUNK_SIZE as usize))
             .map(move |from| {
                 let (st, rs) = (st.clone(), rs.clone());
                 async move {
-                    let r = fetch_chunk(&st, &rs, from, MAX_CHUNK_SIZE, total)
+                    let r = fetch_chunk(&st, &rs, from, MAX_CHUNK_SIZE, end)
                         .await
                         .map_err(std::io::Error::other)?;
                     if r.status() != StatusCode::PARTIAL_CONTENT {
@@ -514,18 +476,14 @@ pub async fn stream_audio(
             })
             .buffered(3)
             .try_flatten();
-        let body = first
-            .bytes_stream()
-            .map_err(std::io::Error::other)
-            .chain(rest);
         return Response::builder()
             .status(StatusCode::PARTIAL_CONTENT)
             .header(header::CONTENT_TYPE, resolved.content_type.as_str())
             .header(header::ACCEPT_RANGES, "bytes")
             .header(header::CACHE_CONTROL, "no-store")
-            .header(header::CONTENT_LENGTH, total - start)
-            .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", total - 1))
-            .body(Body::from_stream(body))
+            .header(header::CONTENT_LENGTH, end - start)
+            .header(header::CONTENT_RANGE, format!("bytes {start}-{}/{total}", end - 1))
+            .body(Body::from_stream(first.chain(rest)))
             .map_err(|e| AppError::Internal(e.to_string()));
     }
 
@@ -673,13 +631,20 @@ async fn fetch_part(state: &AppState, resolved: &DirectAudioStream, from: u64, t
 
 const MAX_CHUNK_SIZE: u64 = 1024 * 1024; // 1 MB bounded chunks
 
-/// Start byte of a request for "everything from here on" (no Range, or `bytes=N-`).
-fn open_range_start(headers: &HeaderMap) -> Option<u64> {
-    let Some(range) = headers.get(header::RANGE) else {
-        return Some(0);
+/// The bytes a request asks for, as start and end (not included). No Range: all of them.
+fn asked_range(headers: &HeaderMap, total: u64) -> Option<(u64, u64)> {
+    let (start, end) = match headers.get(header::RANGE) {
+        None => (0, total),
+        Some(range) => {
+            let (from, to) = range.to_str().ok()?.trim().strip_prefix("bytes=")?.split_once('-')?;
+            match (from, to) {
+                ("", last) => (total.saturating_sub(last.parse().ok()?), total),
+                (from, "") => (from.parse().ok()?, total),
+                (from, to) => (from.parse().ok()?, to.parse::<u64>().ok()?.saturating_add(1).min(total)),
+            }
+        }
     };
-    let (start, end) = range.to_str().ok()?.trim().strip_prefix("bytes=")?.split_once('-')?;
-    if end.is_empty() { start.parse().ok() } else { None }
+    (start < end).then_some((start, end))
 }
 
 async fn fetch_chunk(
@@ -687,14 +652,14 @@ async fn fetch_chunk(
     resolved: &DirectAudioStream,
     from: u64,
     size: u64,
-    total: u64,
+    end: u64,
 ) -> Result<reqwest::Response, AppError> {
-    let end = (from + size).min(total) - 1;
+    let last = (from + size).min(end) - 1;
     Ok(state
         .http
         .get(&resolved.url)
         .header(header::USER_AGENT, &resolved.user_agent)
-        .header(header::RANGE, format!("bytes={from}-{end}"))
+        .header(header::RANGE, format!("bytes={from}-{last}"))
         .send()
         .await?)
 }
@@ -936,16 +901,23 @@ mod tests {
     }
 
     #[test]
-    fn open_range_start_reads_open_ranges_only() {
-        let mut h = HeaderMap::new();
-        assert_eq!(open_range_start(&h), Some(0));
-        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-"));
-        assert_eq!(open_range_start(&h), Some(0));
-        h.insert(header::RANGE, HeaderValue::from_static("bytes=5000-"));
-        assert_eq!(open_range_start(&h), Some(5000));
-        h.insert(header::RANGE, HeaderValue::from_static("bytes=0-1"));
-        assert_eq!(open_range_start(&h), None);
-        h.insert(header::RANGE, HeaderValue::from_static("bytes=-500"));
-        assert_eq!(open_range_start(&h), None);
+    fn asked_range_covers_what_players_send() {
+        let ask = |range: Option<&'static str>| {
+            let mut h = HeaderMap::new();
+            if let Some(r) = range {
+                h.insert(header::RANGE, HeaderValue::from_static(r));
+            }
+            asked_range(&h, 4_000_000)
+        };
+        assert_eq!(ask(None), Some((0, 4_000_000)));
+        assert_eq!(ask(Some("bytes=0-")), Some((0, 4_000_000)));
+        assert_eq!(ask(Some("bytes=5000-")), Some((5000, 4_000_000)));
+        // Safari: first two bytes, then the whole song, or the rest of it after a skip.
+        assert_eq!(ask(Some("bytes=0-1")), Some((0, 2)));
+        assert_eq!(ask(Some("bytes=0-3999999")), Some((0, 4_000_000)));
+        assert_eq!(ask(Some("bytes=2500000-9999999")), Some((2_500_000, 4_000_000)));
+        assert_eq!(ask(Some("bytes=-500")), Some((3_999_500, 4_000_000)));
+        assert_eq!(ask(Some("bytes=4000000-")), None);
+        assert_eq!(ask(Some("bytes=0-1,5-9")), None);
     }
 }

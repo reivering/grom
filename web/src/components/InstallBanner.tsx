@@ -1,16 +1,14 @@
 import { useState } from 'react';
 import { Share, X } from 'lucide-react';
-import { isNativeApp } from '../api';
+import { isIOS, isNativeApp } from '../api';
 
 const DISMISSED_KEY = 'grom_install_banner_dismissed';
 
 // iOS has no install prompt, so tell Safari users how to add Grom to the Home Screen.
 function shouldShow(): boolean {
-  const iOS = /iPhone|iPad|iPod/.test(navigator.userAgent) ||
-    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPadOS reports itself as a Mac
   const installed = (navigator as { standalone?: boolean }).standalone === true ||
     matchMedia('(display-mode: standalone)').matches;
-  return iOS && !installed && !isNativeApp() && !localStorage.getItem(DISMISSED_KEY);
+  return isIOS() && !installed && !isNativeApp() && !localStorage.getItem(DISMISSED_KEY);
 }
 
 export function InstallBanner() {

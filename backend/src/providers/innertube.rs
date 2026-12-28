@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, OnceLock},
     time::{Duration, Instant},
 };
-use tokio::sync::RwLock;
+use tokio::sync::{Mutex, RwLock};
 
 use crate::error::AppError;
 
@@ -58,8 +58,16 @@ struct CachedVisitor {
 pub struct InnerTubeClient {
     http: Client,
     visitor: Arc<RwLock<Option<CachedVisitor>>>,
+    /// Held while finding a new session, so songs looked up together share one.
+    new_visitor: Arc<Mutex<()>>,
     searches_paused_until: Arc<RwLock<Option<Instant>>>,
 }
+
+/// A song well over 1 MB, to try new sessions on. Not every video will do: YouTube serves
+/// some (dQw4w9WgXcQ) whole even to a bad session.
+const SESSION_CHECK_VIDEO: &str = "kJQP7kiw5Fk";
+/// Up to half of all sessions are bad at times.
+const SESSION_TRIES: usize = 6;
 
 /// How long to leave YouTube alone after it refuses a search; asking on keeps the block going.
 const SEARCH_PAUSE: Duration = Duration::from_secs(2 * 60);
@@ -69,6 +77,7 @@ impl InnerTubeClient {
         Self {
             http,
             visitor: Arc::new(RwLock::new(None)),
+            new_visitor: Arc::default(),
             searches_paused_until: Arc::new(RwLock::new(None)),
         }
     }
@@ -110,16 +119,59 @@ impl InnerTubeClient {
         }
     }
 
+    async fn cached_visitor(&self) -> Option<String> {
+        let guard = self.visitor.read().await;
+        guard.as_ref().filter(|v| v.expires_at > Instant::now()).map(|v| v.value.clone())
+    }
+
     async fn get_visitor_data(&self, force_refresh: bool) -> Result<String, AppError> {
-        if !force_refresh {
-            let guard = self.visitor.read().await;
-            if let Some(v) = guard.as_ref()
-                && v.expires_at > Instant::now()
-            {
-                return Ok(v.value.clone());
+        let before = self.cached_visitor().await;
+        if !force_refresh && let Some(v) = before {
+            return Ok(v);
+        }
+        let _finding = self.new_visitor.lock().await;
+        // Another song found one while this one waited.
+        if let Some(v) = self.cached_visitor().await
+            && Some(&v) != before.as_ref()
+        {
+            return Ok(v);
+        }
+
+        // Every song of a bad session is refused after ~1 MB, so try a session before using it.
+        let mut visitor = self.fetch_visitor_data().await?;
+        for _ in 1..SESSION_TRIES {
+            match self.fetch_visionos_player(SESSION_CHECK_VIDEO, &visitor).await {
+                Ok(stream) if self.refuses_end(&stream).await => {
+                    tracing::info!("YouTube session refuses the end of songs; trying another");
+                    visitor = self.fetch_visitor_data().await?;
+                }
+                _ => break,
             }
         }
 
+        *self.visitor.write().await = Some(CachedVisitor {
+            value: visitor.clone(),
+            expires_at: Instant::now() + Duration::from_secs(6 * 60 * 60),
+        });
+        Ok(visitor)
+    }
+
+    /// Whether YouTube refuses the last bytes of this audio (it then stops after ~1 MB).
+    pub async fn refuses_end(&self, stream: &DirectAudioStream) -> bool {
+        let Some(total) = stream.content_length.filter(|t| *t > 0) else {
+            return false;
+        };
+        self.http
+            .get(&stream.url)
+            .header("User-Agent", &stream.user_agent)
+            .header("Range", format!("bytes={}-{}", total.saturating_sub(1024), total - 1))
+            .timeout(Duration::from_secs(5))
+            .send()
+            .await
+            .is_ok_and(|r| r.status() == reqwest::StatusCode::FORBIDDEN)
+    }
+
+    async fn fetch_visitor_data(&self) -> Result<String, AppError> {
         let body = self
             .http
             .get("https://www.youtube.com/sw.js_data")
@@ -131,18 +183,10 @@ impl InnerTubeClient {
 
         static RE: OnceLock<Regex> = OnceLock::new();
         let re = RE.get_or_init(|| Regex::new(r#""(Cg[a-zA-Z0-9_%-]{15,})""#).expect("valid"));
-        let visitor = re
-            .captures(&body)
+        re.captures(&body)
             .and_then(|c| c.get(1))
             .map(|m| m.as_str().to_string())
-            .ok_or_else(|| AppError::Upstream("Could not extract YouTube visitorData".into()))?;
-
-        let mut guard = self.visitor.write().await;
-        *guard = Some(CachedVisitor {
-            value: visitor.clone(),
-            expires_at: Instant::now() + Duration::from_secs(6 * 60 * 60),
-        });
-        Ok(visitor)
+            .ok_or_else(|| AppError::Upstream("Could not extract YouTube visitorData".into()))
     }
 
     pub async fn resolve_playable_audio(
@@ -306,19 +350,21 @@ impl InnerTubeClient {
     }
 
     pub async fn get_direct_audio(&self, video_id: &str) -> Result<DirectAudioStream, AppError> {
-        match self.fetch_visionos_player(video_id, false).await {
+        let visitor = self.get_visitor_data(false).await?;
+        match self.fetch_visionos_player(video_id, &visitor).await {
             Ok(stream) => Ok(stream),
-            Err(_) => self.fetch_visionos_player(video_id, true).await,
+            Err(_) => {
+                let visitor = self.get_visitor_data(true).await?;
+                self.fetch_visionos_player(video_id, &visitor).await
+            }
         }
     }
 
     async fn fetch_visionos_player(
         &self,
         video_id: &str,
-        refresh_visitor: bool,
+        visitor: &str,
     ) -> Result<DirectAudioStream, AppError> {
-        let visitor = self.get_visitor_data(refresh_visitor).await?;
-
         let payload = json!({
             "context": {
                 "client": {
@@ -343,7 +389,7 @@ impl InnerTubeClient {
             .post("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
             .header("Content-Type", "application/json")
             .header("User-Agent", VISIONOS_USER_AGENT)
-            .header("X-Goog-Visitor-Id", &visitor)
+            .header("X-Goog-Visitor-Id", visitor)
             .header("X-YouTube-Client-Name", "101")
             .header("X-YouTube-Client-Version", "1.02")
             .json(&payload)
@@ -843,5 +889,35 @@ mod tests {
             assert!(matches!(answer, Err(AppError::TooManyRequests(_))));
         }
         assert_eq!(asked.load(std::sync::atomic::Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
+    async fn a_session_that_stops_mid_song_is_noticed() {
+        let youtube = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", youtube.local_addr().unwrap());
+        std::thread::spawn(move || {
+            for mut conn in youtube.incoming().flatten() {
+                let mut asked = [0; 2048];
+                let n = conn.read(&mut asked).unwrap();
+                let asked = String::from_utf8_lossy(&asked[..n]).to_lowercase();
+                let end = asked.contains("range: bytes=1998976-1999999");
+                let status = if asked.starts_with("get /bad") && end { "403 Forbidden" } else { "206 Partial Content" };
+                let _ = write!(conn, "HTTP/1.1 {status}\r\ncontent-length: 0\r\nconnection: close\r\n\r\n");
+            }
+        });
+        let client = InnerTubeClient::new(Client::new());
+        for (path, refused) in [("bad", true), ("good", false)] {
+            let stream = DirectAudioStream {
+                youtube_id: String::new(),
+                url: format!("{base}/{path}"),
+                hls_manifest_url: None,
+                content_type: "audio/webm".into(),
+                content_length: Some(2_000_000),
+                user_agent: VISIONOS_USER_AGENT.into(),
+                duration_sec: None,
+                mp4_fallback: None,
+            };
+            assert_eq!(client.refuses_end(&stream).await, refused, "{path}");
+        }
     }
 }

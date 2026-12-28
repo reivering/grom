@@ -67,6 +67,11 @@ export const isPlainAccepted = (serverUrl: string) =>
 export const acceptPlain = (serverUrl: string) =>
   localStorage.setItem(PLAIN_OK_KEY, serverUrl || window.location.origin);
 
+export function isIOS(): boolean {
+  return /iPhone|iPad|iPod/.test(navigator.userAgent) ||
+    (/Macintosh/.test(navigator.userAgent) && navigator.maxTouchPoints > 1); // iPadOS reports itself as a Mac
+}
+
 export function normalizeServerUrl(raw: string): string {
   let s = raw.trim();
   if (!s) return '';
@@ -392,10 +397,12 @@ export function buildHlsUrl(track: Track): string {
 }
 
 let _webmOpus: boolean | null = null;
-/** True if this browser's <audio> can decode Opus in WebM (false on iOS Safari / older WebKit). */
+/** True if this browser's <audio> plays Opus in WebM well. Newer iPhones say they can, but skipping
+ * ahead in it is unreliable there; AAC goes through the system's own player. */
 export function canPlayWebmOpus(): boolean {
   if (_webmOpus !== null) return _webmOpus;
   if (typeof document === 'undefined') return true;
+  if (isIOS()) return (_webmOpus = false);
   try {
     const a = document.createElement('audio');
     _webmOpus = a.canPlayType('audio/webm; codecs="opus"') !== '';

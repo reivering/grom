@@ -109,6 +109,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const wantPlayRef = useRef(false);
   const resumeAtRef = useRef(0);
   const recoverRef = useRef<(() => void) | null>(null);
+  const seekTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const recoveryRef = useRef<{ attempts: number; timer: ReturnType<typeof setTimeout> | null; recorded: boolean; mediaFixes: number }>(
     { attempts: 0, timer: null, recorded: false, mediaFixes: 0 }
   );
@@ -161,6 +162,8 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
     (track: Track, opts?: { stream?: boolean }) => {
       const audio = audioRef.current;
       if (!audio) return;
+      clearTimeout(seekTimerRef.current);
+      seekTimerRef.current = undefined;
       setError(null);
       setIsBuffering(true);
       setCurrentTime(0);
@@ -522,6 +525,7 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
       stallTimer = null;
     };
     const onTimeUpdate = () => {
+      if (seekTimerRef.current) return; // the slider is being dragged
       if (audio.currentTime > 0) resumeAtRef.current = audio.currentTime;
       setCurrentTime(audio.currentTime || 0);
     };
@@ -812,8 +816,15 @@ export const PlayerProvider: React.FC<{ children: React.ReactNode }> = ({ childr
   const seek = useCallback((seconds: number) => {
     const audio = audioRef.current;
     if (!audio) return;
-    audio.currentTime = seconds;
     setCurrentTime(seconds);
+    resumeAtRef.current = seconds;
+    // Dragging the slider calls this many times a second, and each seek can drop the download
+    // and start another. Only go to where the drag rests.
+    clearTimeout(seekTimerRef.current);
+    seekTimerRef.current = setTimeout(() => {
+      seekTimerRef.current = undefined;
+      audio.currentTime = seconds;
+    }, 150);
   }, []);
 
   const setVolume = useCallback((vol: number) => {
